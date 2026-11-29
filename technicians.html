@@ -60,7 +60,7 @@
     <button class="btn small" id="langArBtn" type="button">AR</button>
     <button class="btn small" id="langEnBtn" type="button">EN</button>
     <span class="badge">technicians</span>
-    <span class="badge">v1.1.8</span>
+    <span class="badge">v1.2.0</span>
   </div>
 
   <div id="sessionNotice" class="session-note hidden">
@@ -74,6 +74,8 @@
         اختر الفني الموجود أو عدّل بياناته وحدد له نطاق الزيارة حسب المنطقة / المدينة / البراند / القسم / الفرع.
       </div>
     </div>
+
+    <div class="note" id="visibilityNote" style="margin-bottom:14px">تظهر هنا الحسابات الفنية النشطة الممنوحة صلاحية Check-List من Permissions → Site-Visit Pages. إلغاء الصلاحية يخفي الفني دون حذف بيانات نطاق زياراته.</div>
 
     <section id="techniciansSection">
       <div class="grid-2">
@@ -166,6 +168,7 @@
     ar: {
       appTitle:'إدارة الفنيين / Technician Management',
       toolbarNote:'اختر الفني الموجود أو عدّل بياناته وحدد له نطاق الزيارة حسب المنطقة / المدينة / البراند / القسم / الفرع.',
+      visibilityNote:'تظهر هنا الحسابات الفنية النشطة الممنوحة صلاحية Check-List من Permissions → Site-Visit Pages. إلغاء الصلاحية يخفي الفني دون حذف بيانات نطاق زياراته.',
       technicianFormTitle:'إدارة الفنيين',
       formNote:'اختر الفني الموجود من القائمة أو من زر التعديل، ثم حدّد له نطاق الزيارة من الاختيارات التالية: Region / City / Brand / Department / Branch Name. عند إدخال زيارة لهذا الفني ستظهر له فقط الفروع المطابقة.',
       selectorLabel:'اختيار فني موجود',
@@ -176,12 +179,13 @@
       nameLabel:'اسم الفني',
       emailFieldLabel:'البريد الإلكتروني',
       statusLabel:'الحالة',
+      statusFromPermissions:'الحالة — من صفحة الصلاحيات',
       save:'حفظ الفني',
       clear:'تنظيف النموذج',
       delete:'حذف الفني',
       technicianMessage:'اختر الفني أولاً، ثم حدّد له Region / City / Brand / Department / Branch Name واحفظ التعديل.',
       techniciansCurrent:'الفنيون الحاليون',
-      noTechnicians:'لا يوجد موظفون مسجلون بالمسمى «الفني». راجع المسمى الوظيفي في سجل الموظفين.',
+      noTechnicians:'لا يوجد فنيون نشطون لديهم صلاحية Check-List. راجع Permissions → Site-Visit Pages.',
       loadingTechnicians:'جاري تحميل الفنيين وبياناتهم المحفوظة...',
       incompleteData:'تعذر تحميل بعض بيانات الفنيين. القائمة قد تكون غير مكتملة؛ راجع صلاحيات القراءة ثم أعد فتح الصفحة.',
       savedScope:'نطاق الزيارة محفوظ',
@@ -209,6 +213,7 @@
     en: {
       appTitle:'Technician Management / إدارة الفنيين',
       toolbarNote:'Choose an existing technician or edit their data and set the visit scope by region / city / brand / department / branch.',
+      visibilityNote:'Only active technician accounts with Check-List enabled in Permissions → Site-Visit Pages appear here. Removing that permission hides the technician without deleting their saved visit scope.',
       technicianFormTitle:'Technician Management',
       formNote:'Choose an existing technician from the list or the edit button, then set the visit scope using Region / City / Brand / Department / Branch Name. When entering a visit for this technician, only matching branches will appear.',
       selectorLabel:'Select Existing Technician',
@@ -219,12 +224,13 @@
       nameLabel:'Technician Name',
       emailFieldLabel:'Email',
       statusLabel:'Status',
+      statusFromPermissions:'Status — managed in Permissions',
       save:'Save Technician',
       clear:'Clear Form',
       delete:'Delete Technician',
       technicianMessage:'Choose a technician first, then set Region / City / Brand / Department / Branch Name and save.',
       techniciansCurrent:'Current Technicians',
-      noTechnicians:'No employees registered as Technicians. Check the job title in Employee Management.',
+      noTechnicians:'No active technicians have Check-List access. Check Permissions → Site-Visit Pages.',
       loadingTechnicians:'Loading technicians and saved details...',
       incompleteData:'Some technician data could not be loaded. This list may be incomplete; check read permissions and reopen the page.',
       savedScope:'Visit scope saved',
@@ -279,6 +285,7 @@
     document.documentElement.dir = state.currentLang === 'ar' ? 'rtl' : 'ltr';
     $('appTitle').textContent = t('appTitle');
     $('toolbarNote').textContent = t('toolbarNote');
+    $('visibilityNote').textContent = t('visibilityNote');
     $('technicianFormTitle').textContent = t('technicianFormTitle');
     $('formNote').textContent = t('formNote');
     $('selectorLabel').textContent = t('selectorLabel');
@@ -289,6 +296,7 @@
     $('nameLabel').textContent = t('nameLabel');
     $('emailFieldLabel').textContent = t('emailFieldLabel');
     $('statusLabel').textContent = t('statusLabel');
+    updateTechnicianStatusControl(getTechnicianCandidates().find(function(row){ return row.id === $('technicianDocId').value; }));
     $('saveTechnicianBtn').textContent = t('save');
     $('clearTechnicianBtn').textContent = t('clear');
     $('deleteTechnicianBtn').textContent = t('delete');
@@ -358,7 +366,7 @@
 
   function isActivePerson(row){
     if (!row) return false;
-    if (row.active === false) return false;
+    if (typeof row.active === 'boolean') return row.active;
     return normalizeMatchValue(row.status || 'active') !== 'inactive';
   }
 
@@ -404,8 +412,37 @@
     return '';
   }
 
+  function getLinkedUserAccount(records){
+    var users = records.filter(function(row){ return row._source === 'app_users'; });
+    var linkedUids = records.filter(function(row){ return row._source === 'employees'; }).map(function(row){
+      return normalizeMatchValue(firstValue(row, ['loginUid','authUid','linkedAppUserUid']));
+    }).filter(Boolean);
+    function updatedTime(row){
+      var value = row.updatedAt || row.createdAt;
+      if (value && typeof value.toMillis === 'function') return value.toMillis();
+      if (value && typeof value.seconds === 'number') return value.seconds * 1000;
+      return Date.parse(value || '') || 0;
+    }
+    users.sort(function(a,b){
+      var aLinked = linkedUids.indexOf(normalizeMatchValue(a._docId)) > -1 ? 1 : 0;
+      var bLinked = linkedUids.indexOf(normalizeMatchValue(b._docId)) > -1 ? 1 : 0;
+      return bLinked - aLinked || updatedTime(b) - updatedTime(a);
+    });
+    return users[0] || null;
+  }
+
   function isRegisteredTechnician(records){
-    // Management accounts remain able to manage this page, but are not listed as technicians.
+    // Training is an employee category, independent of a default portal access role.
+    if (records.some(function(row){
+      return row._source === 'employees' && /تمهير|متدرب|تدريب|\b(tamheer|trainee|intern|internship|coop|co op)\b/.test(normalizeMatchValue(explicitJob(row)));
+    })) return false;
+    // Match the role shown in Permissions, rather than stale copies in employees/technicians.
+    var account = getLinkedUserAccount(records);
+    if (account) {
+      if (account.superAdmin === true) return false;
+      var accountRole = normalizeMatchValue(account.role);
+      if (accountRole) return classifyJob(accountRole) === 'technician';
+    }
     if (records.some(function(row){
       var role = normalizeMatchValue(row.role).replace(/[_-]+/g, ' ').replace(/[\u064b-\u065f\u0670]/g, '').replace(/[أإآ]/g, 'ا');
       return row.superAdmin === true || /مدير|ادمن|مالك|مسؤول النظام|مسئول النظام|\b(admin|administrator|superadmin|super admin|owner|manager|director)\b/.test(role);
@@ -424,6 +461,12 @@
     if (records.some(function(row){ return row._source === 'technicians'; })) return true;
     return records.some(function(row){
       return row.isTechnician === true || (row._source === 'app_users' && classifyJob(row.role) === 'technician');
+    });
+  }
+
+  function hasChecklistPermission(account){
+    return !!account && Array.isArray(account.permissions_site_visit) && account.permissions_site_visit.some(function(page){
+      return normalizeMatchValue(page) === 'checklist';
     });
   }
 
@@ -452,6 +495,8 @@
     return Object.keys(groups).map(function(key){
       var records = groups[key];
       if (!isRegisteredTechnician(records)) return null;
+      var user = getLinkedUserAccount(records);
+      if (!hasChecklistPermission(user)) return null;
       var saved = records.find(function(row){ return row._source === 'technicians'; });
       var employees = records.filter(function(row){ return row._source === 'employees'; });
       employees.sort(function(a,b){
@@ -459,7 +504,6 @@
         return score(b) - score(a);
       });
       var employee = employees[0];
-      var user = records.find(function(row){ return row._source === 'app_users'; });
       var merged = {};
       [saved, employee, user].concat(records).filter(Boolean).forEach(function(row){ mergeCandidateFields(merged, row); });
       var named = [saved, employee, user].filter(Boolean).find(function(row){ return row._hasName; });
@@ -469,13 +513,29 @@
       merged._employeeDocId = employee ? employee._docId : '';
       merged._technicianDocId = saved ? saved._docId : '';
       merged._hasSavedTechnician = !!saved;
+      merged._hasUserAccount = !!user;
+      if (user) {
+        // Permissions displays Active from the active boolean; an older status string must not override it.
+        merged.role = user.role || '';
+        merged.active = user.active !== false && (!employee || isActivePerson(employee));
+        merged.status = merged.active ? 'active' : 'inactive';
+        merged.authUid = user._docId || user.authUid || merged.authUid;
+      }
       return merged;
     }).filter(function(row){ return row && isActivePerson(row); }).sort(function(a,b){ return String(a.name || '').localeCompare(String(b.name || '')); });
   }
 
   function renderTechnicianViews(){
+    var editingId = $('technicianDocId').value;
+    if (editingId && !getTechnicianCandidates().some(function(row){ return row.id === editingId; })) clearTechnicianForm();
     renderTechnicianSelectors();
     renderTechniciansList();
+  }
+
+  function updateTechnicianStatusControl(technician){
+    var linked = !!(technician && technician._hasUserAccount);
+    $('technicianStatus').disabled = linked;
+    $('statusLabel').textContent = t(linked ? 'statusFromPermissions' : 'statusLabel');
   }
 
   function getBranchDepartment(branch){
@@ -627,6 +687,7 @@
 
   function clearTechnicianForm(){
     state.originalVisitScope = null;
+    updateTechnicianStatusControl(null);
     ['technicianDocId','technicianCode','technicianNameInput','technicianEmail','technicianAuthUid'].forEach(function(id){ $(id).value = ''; });
     ['techAssignRegion','techAssignCity','techAssignBrand','techAssignDepartment','techAssignBranch'].forEach(function(id){ $(id).value = ''; });
     $('technicianSelector').value = '';
@@ -648,6 +709,7 @@
     $('technicianEmail').value = tn.email || '';
     $('technicianAuthUid').value = tn.authUid || '';
     $('technicianStatus').value = tn.status || 'active';
+    updateTechnicianStatusControl(tn);
 
     populateTechnicianAssignmentOptions({
       region: tn.region || tn.allowedRegion || '',
@@ -747,6 +809,7 @@
       payload.isTechnician = true;
       if (selected._employeeDocId) payload.employeeDocId = selected._employeeDocId;
       payload.status = $('technicianStatus').value;
+      payload.active = payload.status === 'active';
       payload.updatedAt = fv.serverTimestamp();
       if (!exists) payload.createdAt = fv.serverTimestamp();
 
