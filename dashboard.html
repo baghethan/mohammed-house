@@ -3,7 +3,7 @@
 <head>
     <meta charset="utf-8"/>
     <meta content="width=device-width, initial-scale=1.0" name="viewport"/>
-    <title>IT Analytics v9.2.0 | Almajdouie Final Pro</title>
+    <title>IT Analytics v9.2.1 | Almajdouie Final Pro</title>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
     <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;900&display=swap" rel="stylesheet"/>
     <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
@@ -149,7 +149,7 @@
                 <div class="flex items-center gap-4">
                     <div class="bg-white/10 p-3 rounded-2xl text-2xl">⚡</div>
                     <div>
-                        <h2 class="text-xl font-black italic uppercase">IT Dashboard Master v9.2.0</h2>
+                        <h2 class="text-xl font-black italic uppercase">IT Dashboard Master v9.2.1</h2>
                         <p class="text-[9px] font-bold opacity-50 uppercase tracking-widest">Grouped Network Analytics & Auto-Sync</p>
                     </div>
                 </div>
@@ -181,10 +181,12 @@
                     <input type="date" id="dateFrom" onchange="window.filterData()">
                     <span class="text-[10px] font-black text-slate-400">To</span>
                     <input type="date" id="dateTo" onchange="window.filterData()">
+                    <button type="button" onclick="window.clearDateFilter()" class="text-xs font-black text-[#0d4b73]">كل الفترات</button>
                 </div>
                 <button onclick="window.copyFullDashboard()" class="bg-[#0d4b73] text-white px-8 py-3 rounded-2xl text-sm font-black shadow-xl">Copy Image 📷</button>
             </div>
         </header>
+        <p id="dateFilterInfo" class="hidden text-xs text-slate-400 px-4" role="status" aria-live="polite"></p>
 
         <div id="topStats" class="grid grid-cols-12 gap-8 items-stretch">
             <div class="col-span-12 lg:col-span-4 bg-white rounded-[55px] p-12 card-shadow border border-slate-50 flex flex-col justify-center text-center">
@@ -300,11 +302,88 @@
         $('syncStatus').innerText = "Status: Connected ✅";
     }
 
+    function calendarDay(year, month, day) {
+        if (!Number.isInteger(year) || year < 100 || year > 9999 || !Number.isInteger(month) || !Number.isInteger(day)) return '';
+        const date = new Date(Date.UTC(year, month - 1, day));
+        if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) return '';
+        return String(year).padStart(4, '0') + '-' + String(month).padStart(2, '0') + '-' + String(day).padStart(2, '0');
+    }
+
+    function localCalendarDay(date) {
+        if (!Number.isFinite(date.getTime())) return '';
+        return calendarDay(date.getFullYear(), date.getMonth() + 1, date.getDate());
+    }
+
+    function reportDateDay(value) {
+        if (value === null || value === undefined || value === '') return '';
+        if (typeof value === 'object') {
+            try {
+                if (typeof value.toDate === 'function') return localCalendarDay(new Date(value.toDate().getTime()));
+                if (typeof value.getTime === 'function') return localCalendarDay(new Date(value.getTime()));
+                const seconds = value.seconds ?? value._seconds;
+                if (typeof seconds === 'number' && Number.isFinite(seconds)) return localCalendarDay(new Date(seconds * 1000));
+            } catch (error) { return ''; }
+            return '';
+        }
+        if (typeof value === 'number') {
+            if (!Number.isFinite(value) || value <= 0) return '';
+            // Modern Excel date serials occur in older imported reports.
+            if (value >= 20000 && value <= 100000) {
+                const date = new Date(Date.UTC(1899, 11, 30) + Math.floor(value) * 86400000);
+                return calendarDay(date.getUTCFullYear(), date.getUTCMonth() + 1, date.getUTCDate());
+            }
+            if (value >= 100000000000) return localCalendarDay(new Date(value));
+            if (value >= 1000000000) return localCalendarDay(new Date(value * 1000));
+            return '';
+        }
+        const text = String(value).trim().replace(/[٠-٩]/g, digit => String('٠١٢٣٤٥٦٧٨٩'.indexOf(digit)));
+        if (/^\d+(?:\.\d+)?$/.test(text)) return reportDateDay(Number(text));
+        const dateOnly = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/.exec(text);
+        if (dateOnly) return calendarDay(Number(dateOnly[1]), Number(dateOnly[2]), Number(dateOnly[3]));
+        const localDate = /^(\d{1,2})[/.](\d{1,2})[/.](\d{4})$/.exec(text);
+        if (localDate) {
+            const first = Number(localDate[1]), second = Number(localDate[2]), year = Number(localDate[3]);
+            if (first > 12) return calendarDay(year, second, first);
+            if (second > 12) return calendarDay(year, first, second);
+            if (first === second) return calendarDay(year, first, second);
+            return ''; // Do not guess an ambiguous legacy date.
+        }
+        const iso = /^(\d{4})-(\d{2})-(\d{2})[T ]/.exec(text);
+        if (iso && calendarDay(Number(iso[1]), Number(iso[2]), Number(iso[3]))) return localCalendarDay(new Date(text));
+        return '';
+    }
+
+    function getReportDay(report) {
+        // Visit date takes priority. Legacy timestamps and creation dates are fallbacks.
+        // updatedAt must not move an old visit into the month when it was edited.
+        for (const field of ['visitDate', 'date', 'timestamp', 'createdAt']) {
+            const day = reportDateDay(report[field]);
+            if (day) return day;
+        }
+        return '';
+    }
+
+    window.clearDateFilter = function() {
+        $('dateFrom').value = '';
+        $('dateTo').value = '';
+        window.filterData();
+    };
+
     window.filterData = function() {
         const from = $('dateFrom').value, to = $('dateTo').value;
-        const dFrom = from ? new Date(from).setHours(0,0,0,0) : 0;
-        const dTo = to ? new Date(to).setHours(23,59,59,999) : Infinity;
-        state.filteredVisits = state.allVisits.filter(v => (v.timestamp?.toDate().getTime() || 0) >= dFrom && (v.timestamp?.toDate().getTime() || Infinity) <= dTo);
+        const hasRange = Boolean(from || to);
+        const reversed = Boolean(from && to && from > to);
+        const unknownDates = state.allVisits.filter(report => !getReportDay(report)).length;
+        state.filteredVisits = state.allVisits.filter(report => {
+            if (!hasRange) return true;
+            if (reversed) return false;
+            const day = getReportDay(report);
+            return Boolean(day) && (!from || day >= from) && (!to || day <= to);
+        });
+        const info = $('dateFilterInfo');
+        info.textContent = reversed ? 'تاريخ البداية بعد تاريخ النهاية. يرجى تعديل الفترة.'
+            : unknownDates ? `يوجد ${unknownDates} تقرير دون تاريخ قابل للقراءة؛ تبقى متاحة ضمن «كل الفترات».` : '';
+        info.classList.toggle('hidden', !info.textContent);
         $('totalVisits').textContent = state.filteredVisits.length;
         window.updateUI();
     };
