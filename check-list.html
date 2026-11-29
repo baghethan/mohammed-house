@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Check-List Master | المجدوعي للسيارات v3.1.9</title>
+  <title>Check-List Master | المجدوعي للسيارات v3.2.0</title>
   <script src="https://cdn.sheetjs.com/xlsx-0.20.1/package/dist/xlsx.full.min.js"></script>
   <style>
     :root { --primary: #0d4b73; --green: #2f9e66; --border: #d7e0ea; --bg: #edf3f8; --card: #ffffff; --radius: 16px; }
@@ -46,9 +46,10 @@
   <main class="container">
     <div id="mainLayout" class="grid-main">
       <section class="card">
-        <h3>نموذج الفحص v3.1.9 (Native Object Sync) <span style="font-size:10px;color:#64748b">Dynamic v2.0.14</span> <span id="roleBadge" style="font-size:10px;"></span></h3>
+        <h3>نموذج الفحص v3.2.0 <span style="font-size:10px;color:#64748b">Dynamic v2.0.14</span> <span id="roleBadge" style="font-size:10px;"></span></h3>
         <div class="card-body">
           <div id="technicianNotice" class="notice hidden"></div>
+          <div class="notice">الفحص الجديد للفني النشط الذي لديه صلاحية Check-List فقط، والزيارات المعروضة هي غير المكتملة. تبقى التقارير السابقة في «السجلات المحفوظة» حتى بعد إخفاء الفني.</div>
           <input id="editingChecklistId" type="hidden" />
           <div class="section-title">1- بيانات الفني والزيارة</div>
           <div class="grid-fields">
@@ -471,8 +472,15 @@
       checklists: [],
       checklistFields: [],
       technicians: [],
+      allTechnicians: [],
       branches: [],
-      technicianSources: { employees: [], technicians: [] },
+      technicianSources: { employees: [], technicians: [], app_users: [] },
+      rosterLoading: { employees:true, technicians:true, app_users:true },
+      rosterErrors: {},
+      usersUnsub: null,
+      historyKey: '',
+      checklistsLoaded: false,
+      visitLoadToken: 0,
       userProfile: null,
       currentUser: null,
       canEdit: false,
@@ -540,6 +548,11 @@
         'technicianCode',
         'code',
         'authUid',
+        'loginUid',
+        'linkedAppUserUid',
+        'employeeDocId',
+        '_employeeDocId',
+        '_technicianDocId',
         'uid',
         'email',
         'name',
@@ -600,7 +613,7 @@
       const keys = new Set(rawValues.map(norm).filter(Boolean));
       const matchedTech = state.technicians.find(t =>
         getTechnicianValues(t).map(norm).some(value => keys.has(value))
-      ) || buildProfileTechnicianFallback();
+      ) || state.allTechnicians.find(t => getTechnicianValues(t).map(norm).some(value => keys.has(value))) || buildProfileTechnicianFallback();
       getTechnicianValues(matchedTech).forEach(value => {
         addValue(rawValues, value);
         const key = norm(value);
@@ -684,7 +697,8 @@
         .map(c => c.visitDocId || c.linkedVisitId)
         .filter(Boolean)
         .map(String));
-      return completedIds.has(String(visit && visit.id || ''))
+      return ['completed','complete','done'].includes(norm(visit && visit.status))
+        || completedIds.has(String(visit && visit.id || ''))
         || visit.checklistCompleted === true
         || !!visit.checklistId;
     }
@@ -777,15 +791,20 @@
     function applyTechnicianMode() {
       if (!isTechnicianMode()) return false;
       const identity = getCurrentTechnicianIdentity();
-      const tech = identity.matchedTech;
+      const tech = state.technicians.find(item => getTechnicianValues(item).map(norm).some(value => identity.keys.has(value)));
       $('cl_technician').disabled = true;
 
       if (!tech) {
+        state.visitLoadToken++;
+        $('cl_technician_email').value = '';
+        $('cl_technician_id').value = '';
+        clearVisitFields();
         $('cl_technician').innerHTML = '<option value="">لم يتم ربط حسابك بفني</option>';
         $('cl_visit_ref').innerHTML = '<option value="">لا توجد زيارات متاحة</option>';
         $('cl_visit_ref').disabled = true;
         $('saveChecklistBtn').disabled = true;
-        setTechnicianNotice('حسابك غير مربوط بسجل فني. تواصل مع المسؤول لربط Technician ID أو البريد الإلكتروني.', 'warn');
+        const loading = Object.values(state.rosterLoading).some(Boolean);
+        setTechnicianNotice(loading ? 'جاري التحقق من بيانات الفني وصلاحية Check-List...' : 'حسابك غير متاح لفحص جديد. يلزم أن يكون فنيًا نشطًا ولديه صلاحية Check-List في صفحة Permissions.', 'warn');
         return true;
       }
 
@@ -799,9 +818,38 @@
     }
 
     function renderTechnicianSelector() {
+      const editing = getEditingChecklist();
+      if (editing) {
+        const tech = getHistoricalTechnician(editing);
+        $('cl_technician').innerHTML = `<option value="${esc(tech.id)}">${esc(tech.name)}</option>`;
+        $('cl_technician').value = tech.id;
+        $('cl_technician').disabled = true;
+        fillTechnicianFields(tech);
+        setTechnicianNotice('أنت تفتح سجلًا محفوظًا. اسم الفني والزيارة محفوظان ضمن التقرير، ولا يعيد ذلك إظهاره في قائمة الفحص الجديد.', 'ok');
+        return;
+      }
       if (applyTechnicianMode()) return;
+      const previous = $('cl_technician').value;
       $('cl_technician').disabled = false;
       $('cl_technician').innerHTML = '<option value="">اختر الفني</option>' + state.technicians.map(t => `<option value="${esc(t.id)}">${esc(getTechnicianDisplayName(t) || t.id)}</option>`).join('');
+      const selected = state.technicians.find(tech => String(tech.id) === String(previous));
+      if (selected) {
+        $('cl_technician').value = selected.id;
+        fillTechnicianFields(selected);
+      } else {
+        state.visitLoadToken++;
+        $('cl_technician_email').value = '';
+        $('cl_technician_id').value = '';
+        $('cl_visit_ref').innerHTML = '<option value="">اختر الفني أولاً</option>';
+        $('cl_visit_ref').disabled = true;
+        $('saveChecklistBtn').disabled = true;
+        clearVisitFields();
+      }
+      const errors = Object.values(state.rosterErrors).filter(Boolean);
+      const loading = Object.values(state.rosterLoading).some(Boolean);
+      setTechnicianNotice(errors.length ? 'تعذر تحميل بعض بيانات الفنيين أو الصلاحيات: ' + errors.join(' | ')
+        : loading ? 'جاري تحميل الفنيين وصلاحياتهم...'
+        : !state.technicians.length ? 'لا يوجد فنيون نشطون لديهم صلاحية Check-List. تبقى التقارير السابقة في السجلات المحفوظة.' : '', errors.length ? 'warn' : '');
     }
 
     async function checkAuth() {
@@ -928,57 +976,66 @@
     window.collectAnswers = collectDynamicAnswers;
 
     window.saveChecklist = async function() {
-      const db = window.parent.appDb; const answers = collectDynamicAnswers(); const techDropdown = $('cl_technician');
-      if (!techDropdown.value) return alert('اختر الفني أولاً.');
-      if (!$('cl_visit_ref').value) return alert('لا توجد زيارة متاحة للحفظ.');
+      const db = window.parent.appDb;
+      const id = $('editingChecklistId').value;
+      const existing = getEditingChecklist();
+      if (id && (!existing || !state.canEdit)) return alert('لا توجد صلاحية لتعديل هذا السجل المحفوظ.');
+      const techId = $('cl_technician').value;
+      const selectedTech = existing ? getHistoricalTechnician(existing) : state.technicians.find(tech => String(tech.id) === String(techId));
+      if (!selectedTech) return alert('اختر فنيًا نشطًا لديه صلاحية Check-List.');
+      const visitId = existing ? (existing.visitDocId || existing.linkedVisitId || '') : $('cl_visit_ref').value;
+      if (!existing && !visitId) return alert('اختر زيارة غير مكتملة أولاً.');
+      if (!existing && !state.checklistsLoaded) return alert('انتظر اكتمال تحميل السجلات المحفوظة.');
       const selectedVisitTypes = getSelectedVisitTypes();
       if (!selectedVisitTypes.length) return alert('اختر نوع الزيارة أولاً.');
-      if (isTechnicianMode()) {
+      if (!existing && isTechnicianMode()) {
         const identity = getCurrentTechnicianIdentity();
-        if (!identity.matchedTechId || String(techDropdown.value) !== String(identity.matchedTechId)) {
-          return alert('هذه الصفحة مخصصة لزيارات الفني الحالي فقط.');
-        }
-        const selectedVisitSnap = await db.collection('siteVisits').doc($('cl_visit_ref').value).get();
-        const selectedVisit = selectedVisitSnap.exists ? { id: selectedVisitSnap.id, ...selectedVisitSnap.data() } : { id: $('cl_visit_ref').value };
-        if (!isRecordForCurrentTechnician(selectedVisit)) {
-          await loadVisitsForTech(identity.matchedTechId);
-          return alert('هذه الزيارة ليست مرتبطة بالفني الحالي.');
-        }
-        if (!$('editingChecklistId').value && isVisitCompleted(selectedVisit)) {
-          await loadVisitsForTech(identity.matchedTechId);
-          return alert('تم حفظ هذه الزيارة مسبقاً ولم تعد متاحة للفني.');
-        }
+        if (!identity.matchedTechId || String(techId) !== String(identity.matchedTechId)) return alert('هذه الصفحة مخصصة لزيارات الفني الحالي فقط.');
       }
-      const selectedTech = state.technicians.find(t => String(t.id) === String(techDropdown.value) || String(t._docId) === String(techDropdown.value)) || (isTechnicianMode() ? getCurrentTechnicianIdentity().matchedTech : null) || {};
-      const technicianName = getTechnicianDisplayName(selectedTech)
-        || techDropdown.selectedOptions?.[0]?.textContent?.trim()
-        || state.userProfile?.name
-        || state.userProfile?.fullName
-        || '';
-      const payload = { 
-        technicianName, technicianEmpId: selectedTech.empId || selectedTech.empNum || selectedTech.employeeId || techDropdown.value, technicianDocId: selectedTech._docId || techDropdown.value, technicianEmail: $('cl_technician_email').value, technicianAuthId: selectedTech.authUid || '', 
-        visitDocId: $('cl_visit_ref').value, locationSite: $('cl_location').value, city: $('cl_city').value, region: $('cl_region').value, brand: $('cl_brand').value, department: $('cl_department').value, branchId: $('cl_branch_id').value, visitDate: $('cl_visit_date').value, month: $('cl_month').value, branchManager: $('cl_branch_manager').value, visitScheduled: $('cl_visit_scheduled').value, visitType: selectedVisitTypes[0], visitTypes: selectedVisitTypes, includeAllChecklistItems: $('cl_include_all_items')?.value === 'true', dynamicAnswers: answers, updatedAt: new Date().toISOString()
-      };
-      try { 
-        const id = $('editingChecklistId').value; 
-        const readyData = nativeClean(id ? payload : { ...payload, createdAt: new Date().toISOString() });
-        let savedChecklistId = id;
-        if (id) await db.collection('branch_checklists').doc(id).update(readyData); 
-        else {
-          const ref = await db.collection('branch_checklists').add(readyData);
-          savedChecklistId = ref.id;
+      try {
+        let selectedVisit = null;
+        if (!existing) {
+          const snapshot = await db.collection('siteVisits').doc(visitId).get();
+          if (!snapshot.exists) return alert('الزيارة غير موجودة. حدّث قائمة الزيارات.');
+          selectedVisit = { id:snapshot.id, ...snapshot.data() };
+          if (isTechnicianMode() && !isRecordForCurrentTechnician(selectedVisit)) return alert('هذه الزيارة ليست مرتبطة بالفني الحالي.');
+          if (isVisitCompleted(selectedVisit)) {
+            await loadVisitsForTech(techId);
+            return alert('هذه الزيارة محفوظة مسبقًا. افتح تقريرها من السجلات المحفوظة.');
+          }
+          if (['cancelled','canceled'].includes(norm(selectedVisit.status))) return alert('هذه الزيارة ملغاة.');
+          if (!state.technicians.some(tech => String(tech.id) === String(techId))) return alert('لم يعد الفني متاحًا لإنشاء فحص جديد.');
         }
-        if (payload.visitDocId) {
-          await db.collection('siteVisits').doc(payload.visitDocId).set(nativeClean({
-            status: 'completed',
-            checklistCompleted: true,
-            checklistCompletedAt: new Date().toISOString(),
-            checklistId: savedChecklistId,
-            updatedAt: new Date().toISOString()
-          }), { merge: true });
+        const payload = {
+          technicianName: existing ? resolveChecklistTechnicianName(existing) : getTechnicianDisplayName(selectedTech),
+          technicianEmpId: existing ? (existing.technicianEmpId || existing.technicianId || selectedTech.empId || '') : (selectedTech.empId || selectedTech.empNum || selectedTech.employeeId || techId),
+          technicianDocId: existing ? (existing.technicianDocId || selectedTech._docId || '') : (selectedTech._docId || techId),
+          technicianEmail: existing ? (existing.technicianEmail || selectedTech.email || '') : $('cl_technician_email').value,
+          technicianAuthId: existing ? (existing.technicianAuthId || selectedTech.authUid || '') : (selectedTech.authUid || ''),
+          visitDocId: visitId,
+          locationSite:$('cl_location').value, city:$('cl_city').value, region:$('cl_region').value,
+          brand:$('cl_brand').value, department:$('cl_department').value, brandKey:$('cl_brandKey').value,
+          branchId:$('cl_branch_id').value, visitDate:$('cl_visit_date').value, month:$('cl_month').value,
+          branchManager:$('cl_branch_manager').value, visitScheduled:$('cl_visit_scheduled').value,
+          visitType:selectedVisitTypes[0], visitTypes:selectedVisitTypes,
+          includeAllChecklistItems:$('cl_include_all_items')?.value === 'true',
+          dynamicAnswers:collectDynamicAnswers(), updatedAt:new Date().toISOString()
+        };
+        if (existing) {
+          await db.collection('branch_checklists').doc(existing.id).update(nativeClean(payload));
+        } else {
+          const checklistRef = db.collection('branch_checklists').doc();
+          const batch = db.batch();
+          batch.set(checklistRef, nativeClean({ ...payload, createdAt:new Date().toISOString() }));
+          batch.update(db.collection('siteVisits').doc(visitId), nativeClean({
+            status:'completed', checklistCompleted:true, checklistCompletedAt:new Date().toISOString(),
+            checklistId:checklistRef.id, updatedAt:new Date().toISOString()
+          }));
+          await batch.commit();
         }
-        alert("تم الحفظ بنجاح!"); location.reload(); 
-      } catch (e) { alert("خطأ: " + e.message); }
+        alert('تم الحفظ بنجاح!');
+        location.reload();
+      } catch (error) { alert('خطأ: ' + error.message); }
     };
 
     async function handleImport(e) {
@@ -1010,7 +1067,7 @@
         });
         return row;
       });
-      const ws = XLSX.utils.json_to_sheet(data); const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, "Reports"); XLSX.writeFile(wb, "Full_Report_v3.1.9.xlsx");
+      const ws = XLSX.utils.json_to_sheet(data); const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, "Reports"); XLSX.writeFile(wb, "Full_Report_v3.2.0.xlsx");
     }
 
     function updateTableHeaders() {
@@ -1028,7 +1085,7 @@
         record?.technicianCode,
         record?.technicianEmail
       ].map(value => norm(value)).filter(Boolean);
-      const technician = state.technicians.find(item => {
+      const technician = state.allTechnicians.find(item => {
         const values = [item?._docId, item?.id, item?.empId, item?.empNum, item?.employeeId, item?.technicianId, item?.technicianCode, item?.code, item?.email]
           .map(value => norm(value))
           .filter(Boolean);
@@ -1039,7 +1096,6 @@
 
     function renderTable() {
       const b = $('checklistTableBody'); b.innerHTML = '';
-      if (state.checklistFields.length === 0) return;
       state.checklists.forEach(r => {
         let html = `<td>${esc(r.visitDate)}</td><td>${esc(resolveChecklistTechnicianName(r))}</td><td>${esc(r.brand)}</td><td>${esc(r.department)}</td><td>${esc(r.branchId)}</td><td>${esc(r.locationSite)}</td><td>${esc(r.branchManager)}</td>`;
         dynamicLabels.forEach(lbl => {
@@ -1049,6 +1105,25 @@
         });
         const tr = document.createElement('tr'); tr.className = 'clickable'; tr.onclick = () => window.openChecklistLocally(r.id); tr.innerHTML = html; b.appendChild(tr);
       });
+    }
+
+    function getEditingChecklist() {
+      const id = $('editingChecklistId').value;
+      return id ? state.checklists.find(record => String(record.id) === String(id)) || null : null;
+    }
+
+    function getHistoricalTechnician(record) {
+      const keys = new Set(recordTechnicianValues(record).map(norm).filter(Boolean));
+      const matched = state.allTechnicians.find(tech => getTechnicianValues(tech).map(norm).some(value => keys.has(value))) || {};
+      return {
+        ...matched,
+        id: String(record.technicianDocId || record.technicianEmpId || record.technicianId || matched.id || 'saved-' + record.id),
+        _docId: record.technicianDocId || matched._docId || '',
+        empId: record.technicianEmpId || record.technicianId || matched.empId || '',
+        name: resolveChecklistTechnicianName(record),
+        email: record.technicianEmail || matched.email || '',
+        authUid: record.technicianAuthId || matched.authUid || ''
+      };
     }
 
     function buildFirestoreLookupValues(values) {
@@ -1065,22 +1140,25 @@
       return result.slice(0, 30);
     }
 
-    async function queryVisitsByIdentity(values) {
+    async function queryVisitsByIdentity(values, requestToken = null) {
       const db = window.parent.appDb;
       const rows = new Map();
       const fields = ['technicianEmpId', 'technicianDocId', 'technicianId', 'technicianUid', 'technicianAuthId', 'technicianEmail', 'technicianName', 'technicianCode', 'techId', 'techDocId', 'techEmpId', 'techEmail', 'assignedTechnicianId', 'assignedTechnicianDocId', 'assignedTechnicianEmpId', 'assignedTechnicianEmail', 'employeeId', 'empId', 'empNum', 'authUid', 'uid', 'email'];
       const uniqueValues = buildFirestoreLookupValues(values);
 
-      for (const field of fields) {
-        for (const value of uniqueValues) {
-          try {
-            const snap = await db.collection('siteVisits').where(field, '==', value).get();
-            snap.docs.forEach(d => rows.set(d.id, { id: d.id, ...d.data() }));
-          } catch (err) {
-            console.warn('siteVisits technician query failed', field, err);
-          }
-        }
+      const stale = () => requestToken !== null && requestToken !== state.visitLoadToken;
+      const queries = fields.flatMap(field => uniqueValues.map(value => async () => {
+        if (stale()) return;
+        try {
+          const snapshot = await db.collection('siteVisits').where(field, '==', value).get();
+          snapshot.docs.forEach(doc => rows.set(doc.id, { id:doc.id, ...doc.data() }));
+        } catch (error) { console.warn('siteVisits technician query failed', field, error); }
+      }));
+      for (let index=0; index<queries.length; index+=8) {
+        if (stale()) return [];
+        await Promise.all(queries.slice(index,index+8).map(query => query()));
       }
+      if (stale()) return [];
       if (isTechnicianMode()) {
         const tech = getCurrentTechnicianIdentity().matchedTech || {};
         const branchValues = [
@@ -1116,90 +1194,289 @@
       return Array.from(rows.values());
     }
 
-    function normalizeEmployeeAsTechnician(data, docId) {
-      data = data || {};
-      const empId = data.empId || data.empNum || data.employeeId || data.technicianId || data.technicianCode || data.code || docId || '';
+  function normalizeMatchValue(v){
+    return String(v || '').trim().toLowerCase();
+  }
+
+  function firstValue(row, keys){
+    for (var i = 0; i < keys.length; i++) {
+      var value = row && row[keys[i]];
+      if (value !== undefined && value !== null && String(value).trim() !== '') return String(value).trim();
+    }
+    return '';
+  }
+
+  function normalizePersonCandidate(data, docId, source){
+    data = data || {};
+    var id = firstValue(data, ['technicianId','employeeId','empId','empNum','technicianCode','code','uid','authUid']) || docId || firstValue(data, ['email','name','fullName','displayName']);
+    var name = firstValue(data, ['name','fullName','displayName','technicianName','employeeName']) || firstValue(data, ['email']) || id;
+    var email = firstValue(data, ['email','mail']);
+    var authUid = firstValue(data, ['authUid','loginUid','linkedAppUserUid','uid']) || (source === 'app_users' ? docId : '');
+    var status = firstValue(data, ['status']) || (data.active === false ? 'inactive' : 'active');
+    return Object.assign({}, data, {
+      id: String(id || docId || '').trim(),
+      _docId: docId || '',
+      _source: source || '',
+      _hasName: !!firstValue(data, ['name','fullName','displayName','technicianName','employeeName']),
+      technicianCode: firstValue(data, ['technicianCode','code','employeeId','empId','empNum']) || String(id || '').trim(),
+      name: name,
+      email: email,
+      authUid: authUid,
+      status: status
+    });
+  }
+
+  function isActivePerson(row){
+    if (!row) return false;
+    if (typeof row.active === 'boolean') return row.active;
+    return normalizeMatchValue(row.status || 'active') !== 'inactive';
+  }
+
+  function candidateKeys(row){
+    return [
+      row && row.id,
+      row && row._docId,
+      row && row.authUid,
+      row && row.loginUid,
+      row && row.linkedAppUserUid,
+      row && row.uid,
+      row && row.email,
+      row && row.employeeId,
+      row && row.empId,
+      row && row.empNum,
+      row && row.technicianId,
+      row && row.technicianCode,
+      row && row.employeeDocId,
+      row && row.code
+    ].map(normalizeMatchValue).filter(Boolean);
+  }
+
+  function mergeCandidateFields(base, incoming){
+    Object.keys(incoming || {}).forEach(function(key){
+      if (base[key] === undefined || base[key] === null || base[key] === '') base[key] = incoming[key];
+    });
+    return base;
+  }
+
+  function classifyJob(value){
+    var text = normalizeMatchValue(value).replace(/[_-]+/g, ' ').replace(/[\u064b-\u065f\u0670]/g, '').trim();
+    if (!text) return '';
+    // A job title is different from an account's portal access role.
+    if (/تمهير|متدرب|تدريب|مشرف|مدير|رئيس|\b(tamheer|trainee|intern|internship|coop|co op|supervisor|manager|admin|administrator|leader)\b/.test(text)) return 'other';
+    if (/^(الفني|فني)(\s|$)|\b(technician|technicians|tech)\b/.test(text)) return 'technician';
+    return 'other';
+  }
+
+  function explicitJob(row){
+    var job = firstValue(row, ['jobTitle','job_title','position','positionName','designation','employeeType']);
+    if (job) return job;
+    if (row._source === 'employees' && /^(الفني|فني|التمهير|تمهير|المتدرب|متدرب|المشرف|مشرف|المدير|مدير|technician|tech|tamheer|trainee|intern|supervisor|manager|admin)$/i.test(String(row.role || '').trim())) return row.role;
+    return '';
+  }
+
+  function getLinkedUserAccount(records){
+    var users = records.filter(function(row){ return row._source === 'app_users'; });
+    var linkedUids = records.filter(function(row){ return row._source === 'employees'; }).map(function(row){
+      return normalizeMatchValue(firstValue(row, ['loginUid','authUid','linkedAppUserUid']));
+    }).filter(Boolean);
+    function updatedTime(row){
+      var value = row.updatedAt || row.createdAt;
+      if (value && typeof value.toMillis === 'function') return value.toMillis();
+      if (value && typeof value.seconds === 'number') return value.seconds * 1000;
+      return Date.parse(value || '') || 0;
+    }
+    users.sort(function(a,b){
+      var aLinked = linkedUids.indexOf(normalizeMatchValue(a._docId)) > -1 ? 1 : 0;
+      var bLinked = linkedUids.indexOf(normalizeMatchValue(b._docId)) > -1 ? 1 : 0;
+      return bLinked - aLinked || updatedTime(b) - updatedTime(a);
+    });
+    return users[0] || null;
+  }
+
+  function isRegisteredTechnician(records){
+    // Training is an employee category, independent of a default portal access role.
+    if (records.some(function(row){
+      return row._source === 'employees' && /تمهير|متدرب|تدريب|\b(tamheer|trainee|intern|internship|coop|co op)\b/.test(normalizeMatchValue(explicitJob(row)));
+    })) return false;
+    // Match the role shown in Permissions, rather than stale copies in employees/technicians.
+    var account = getLinkedUserAccount(records);
+    if (account) {
+      if (account.superAdmin === true) return false;
+      var accountRole = normalizeMatchValue(account.role);
+      if (accountRole) return classifyJob(accountRole) === 'technician';
+    }
+    if (records.some(function(row){
+      var role = normalizeMatchValue(row.role).replace(/[_-]+/g, ' ').replace(/[\u064b-\u065f\u0670]/g, '').replace(/[أإآ]/g, 'ا');
+      return row.superAdmin === true || /مدير|ادمن|مالك|مسؤول النظام|مسئول النظام|\b(admin|administrator|superadmin|super admin|owner|manager|director)\b/.test(role);
+    })) return false;
+    var employeeJobs = records.filter(function(row){ return row._source === 'employees'; })
+      .map(function(row){ return classifyJob(explicitJob(row)); }).filter(Boolean);
+    // Employee job titles override stale isTechnician flags and visit records.
+    if (employeeJobs.indexOf('other') > -1) return false;
+    if (employeeJobs.indexOf('technician') > -1) return true;
+    if (records.some(function(row){
+      return row._source === 'app_users' && /تمهير|متدرب|تدريب|\b(tamheer|trainee|intern|internship|coop)\b/.test(normalizeMatchValue(row.role));
+    })) return false;
+    var otherJobs = records.map(function(row){ return classifyJob(explicitJob(row)); }).filter(Boolean);
+    if (otherJobs.indexOf('other') > -1) return false;
+    if (otherJobs.indexOf('technician') > -1) return true;
+    if (records.some(function(row){ return row._source === 'technicians'; })) return true;
+    return records.some(function(row){
+      return row.isTechnician === true || (row._source === 'app_users' && classifyJob(row.role) === 'technician');
+    });
+  }
+
+  function hasChecklistPermission(account){
+    return !!account && Array.isArray(account.permissions_site_visit) && account.permissions_site_visit.some(function(page){
+      return normalizeMatchValue(page) === 'checklist';
+    });
+  }
+
+  function getEligibleChecklistTechnicians(){
+    if (Object.keys(state.rosterLoading).some(function(key){ return state.rosterLoading[key]; })) return [];
+    var rows = [].concat(state.technicianSources.technicians || [], state.technicianSources.employees || [], state.technicianSources.app_users || [])
+      .filter(function(row){ return row && row.id; });
+    var parents = rows.map(function(_, index){ return index; });
+    var keyOwner = Object.create(null);
+    function root(index){
+      while (parents[index] !== index) { parents[index] = parents[parents[index]]; index = parents[index]; }
+      return index;
+    }
+    rows.forEach(function(row, index){
+      candidateKeys(row).forEach(function(key){
+        if (keyOwner[key] !== undefined) parents[root(index)] = root(keyOwner[key]);
+        else keyOwner[key] = index;
+      });
+    });
+    var groups = Object.create(null);
+    rows.forEach(function(row, index){
+      var key = root(index);
+      if (!groups[key]) groups[key] = [];
+      groups[key].push(row);
+    });
+    return Object.keys(groups).map(function(key){
+      var records = groups[key];
+      if (!isRegisteredTechnician(records)) return null;
+      var user = getLinkedUserAccount(records);
+      if (!hasChecklistPermission(user)) return null;
+      var saved = records.find(function(row){ return row._source === 'technicians'; });
+      var employees = records.filter(function(row){ return row._source === 'employees'; });
+      employees.sort(function(a,b){
+        var score = function(row){ return (row._hasName ? 4 : 0) + (firstValue(row, ['jobTitle','job_title']) ? 2 : 0) + (row.empId || row.empNum ? 1 : 0); };
+        return score(b) - score(a);
+      });
+      var employee = employees[0];
+      var merged = {};
+      [saved, employee, user].concat(records).filter(Boolean).forEach(function(row){ mergeCandidateFields(merged, row); });
+      var named = [saved, employee, user].filter(Boolean).find(function(row){ return row._hasName; });
+      var anchor = saved || employee || user || records[0];
+      merged.id = (anchor && anchor._docId) || anchor.id;
+      merged.name = named ? named.name : (merged.email || merged.id);
+      merged._employeeDocId = employee ? employee._docId : '';
+      merged._technicianDocId = saved ? saved._docId : '';
+      merged._hasSavedTechnician = !!saved;
+      merged._hasUserAccount = !!user;
+      if (user) {
+        // Permissions displays Active from the active boolean; an older status string must not override it.
+        merged.role = user.role || '';
+        merged.active = user.active !== false && (!employee || isActivePerson(employee));
+        merged.status = merged.active ? 'active' : 'inactive';
+        merged.authUid = user._docId || user.authUid || merged.authUid;
+      }
+      return merged;
+    }).filter(function(row){ return row && isActivePerson(row); }).sort(function(a,b){ return String(a.name || '').localeCompare(String(b.name || '')); });
+  }
+
+
+    function normalizeEmployeeAsTechnician(data, docId, source = 'employees') {
+      const normalized = normalizePersonCandidate(data || {}, docId, source);
+      const empId = firstValue(data || {}, ['empId','empNum','employeeId','technicianId','technicianCode','code']) || docId || '';
       return {
-        ...data,
-        id: String(empId || docId || ''),
-        _docId: docId,
-        empId: String(empId || ''),
+        ...normalized,
+        empId: String(empId),
         empNum: String(data.empNum || ''),
-        employeeId: String(data.employeeId || data.technicianId || empId || ''),
-        technicianId: data.technicianId || data.employeeId || empId || '',
-        technicianCode: data.technicianCode || data.code || empId || '',
-        name: data.name || data.fullName || data.displayName || data.technicianName || empId || docId || '',
-        fullName: data.fullName || data.name || '',
-        email: data.email || '',
-        authUid: data.authUid || data.uid || '',
-        status: data.status || (data.active === false ? 'inactive' : 'active')
+        employeeId: String(data.employeeId || empId),
+        fullName: data.fullName || data.name || ''
       };
     }
 
     function mergeTechnicianSources() {
-      const merged = [];
-      const owner = {};
-      const addRow = row => {
-        if (!row || String(row.status || 'active').toLowerCase() === 'inactive') return;
-        const keys = getTechnicianValues(row).map(norm).filter(Boolean);
-        let idx = -1;
-        keys.some(key => {
-          if (owner[key] !== undefined) {
-            idx = owner[key];
-            return true;
-          }
-          return false;
-        });
-        if (idx > -1) {
-          Object.keys(row).forEach(key => {
-            if (merged[idx][key] === undefined || merged[idx][key] === null || merged[idx][key] === '') merged[idx][key] = row[key];
-          });
-          getTechnicianValues(merged[idx]).map(norm).filter(Boolean).forEach(key => owner[key] = idx);
-          return;
-        }
-        idx = merged.length;
-        merged.push({ ...row });
-        keys.forEach(key => owner[key] = idx);
-      };
-      (state.technicianSources.employees || []).forEach(addRow);
-      (state.technicianSources.technicians || []).forEach(addRow);
-      state.technicians = merged;
+      state.allTechnicians = [
+        ...state.technicianSources.employees,
+        ...state.technicianSources.technicians,
+        ...state.technicianSources.app_users
+      ];
+      state.technicians = getEligibleChecklistTechnicians();
+    }
+
+    function refreshTechnicianRoster() {
+      mergeTechnicianSources();
+      renderTechnicianSelector();
+      if (state.canEdit) renderTable();
+      const selected = $('cl_technician').value;
+      if (selected && !getEditingChecklist() && state.checklistsLoaded && state.canEdit) loadVisitsForTech(selected);
     }
 
     async function loadVisitsForTech(techId, visitId = null) {
+      const token = ++state.visitLoadToken;
+      const editing = getEditingChecklist();
+      if (editing) {
+        const savedVisitId = editing.visitDocId || editing.linkedVisitId || '';
+        const caption = [editing.visitDate, editing.locationSite || editing.branchId, editing.brand].filter(Boolean).join(' - ');
+        $('cl_visit_ref').innerHTML = `<option value="${esc(savedVisitId)}">${esc(caption || 'الزيارة الأصلية للسجل المحفوظ')}</option>`;
+        $('cl_visit_ref').value = savedVisitId;
+        $('cl_visit_ref').disabled = true;
+        $('saveChecklistBtn').disabled = !state.canEdit;
+        return;
+      }
       const tech = state.technicians.find(t => String(t.id) === String(techId) || String(t._docId) === String(techId));
+      if (!tech) {
+        $('cl_visit_ref').innerHTML = '<option value="">اختر فنيًا نشطًا لديه صلاحية Check-List</option>';
+        $('cl_visit_ref').disabled = true;
+        $('saveChecklistBtn').disabled = true;
+        clearVisitFields();
+        return;
+      }
+      if (!state.checklistsLoaded) {
+        $('cl_visit_ref').innerHTML = '<option value="">جاري التحقق من السجلات المحفوظة...</option>';
+        $('cl_visit_ref').disabled = true;
+        $('saveChecklistBtn').disabled = true;
+        return;
+      }
+      const selectedVisit = $('cl_visit_ref').value;
+      $('cl_visit_ref').disabled = true;
+      $('saveChecklistBtn').disabled = true;
       const identity = getCurrentTechnicianIdentity();
       const lookupValues = state.canEdit ? getTechnicianValues(tech) : identity.rawValues;
-      if (techId) addValue(lookupValues, techId);
-
-      let visits = await queryVisitsByIdentity(lookupValues);
-      if (!state.canEdit) visits = visits.filter(isRecordForCurrentTechnician);
-
-      let filtered = state.canEdit
-        ? visits
-        : visits.filter(v => !isVisitCompleted(v) || String(v.id) === String(visitId));
-
-      filtered = filtered
-        .filter(v => String(v.status || '').toLowerCase() !== 'cancelled')
-        .sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')));
-
-      $('cl_visit_ref').disabled = !state.canEdit && filtered.length === 0;
-      $('saveChecklistBtn').disabled = !state.canEdit && filtered.length === 0;
-      $('cl_visit_ref').innerHTML = filtered.length
-        ? '<option value="">اختر الزيارة</option>' + filtered.map(v => {
-            const branch = findBranchForVisit(v);
-            const branchLabel = getFirstValue(v.branchName, v.locationSite, v.location, branch.branchName, branch.location, v.branchId);
-            const brandLabel = getFirstValue(v.brand, branch.brand);
-            const departmentLabel = getFirstValue(v.department, getBranchDepartment(branch));
-            return `<option value="${esc(v.id)}" ${String(visitId)===String(v.id)?'selected':''}>${esc(v.date || '')} - ${esc(branchLabel)} - ${esc(brandLabel)}${departmentLabel ? ' - ' + esc(departmentLabel) : ''}</option>`;
-          }).join('')
-        : '<option value="">لا توجد زيارات جديدة مرتبطة بك</option>';
-
-      if (!state.canEdit && filtered.length === 1 && !visitId) {
-        $('cl_visit_ref').value = filtered[0].id;
-        fillSelectedVisit();
-      } else if (!filtered.length) {
-        clearVisitFields();
+      addValue(lookupValues, techId);
+      try {
+        let visits = await queryVisitsByIdentity(lookupValues, token);
+        if (token !== state.visitLoadToken || getEditingChecklist() || String($('cl_technician').value) !== String(tech.id)) return;
+        if (!state.canEdit) visits = visits.filter(isRecordForCurrentTechnician);
+        const filtered = visits
+          .filter(visit => !isVisitCompleted(visit))
+          .filter(visit => !['cancelled','canceled'].includes(norm(visit.status)))
+          .sort((a,b) => String(a.date || a.visitDate || '').localeCompare(String(b.date || b.visitDate || '')));
+        $('cl_visit_ref').disabled = filtered.length === 0;
+        $('saveChecklistBtn').disabled = filtered.length === 0;
+        $('cl_visit_ref').innerHTML = filtered.length
+          ? '<option value="">اختر زيارة غير مكتملة</option>' + filtered.map(visit => {
+              const branch = findBranchForVisit(visit);
+              const label = [visit.date || visit.visitDate, getFirstValue(visit.branchName, visit.locationSite, visit.location, branch.branchName, branch.location, visit.branchId), getFirstValue(visit.brand, branch.brand), getFirstValue(visit.department, getBranchDepartment(branch))].filter(Boolean).join(' - ');
+              return `<option value="${esc(visit.id)}">${esc(label)}</option>`;
+            }).join('')
+          : '<option value="">لا توجد زيارات غير مكتملة لهذا الفني — التقارير السابقة في السجلات المحفوظة</option>';
+        if (selectedVisit && filtered.some(visit => String(visit.id) === String(selectedVisit))) {
+          $('cl_visit_ref').value = selectedVisit;
+        } else if (!state.canEdit && filtered.length === 1) {
+          $('cl_visit_ref').value = filtered[0].id;
+        }
+        if ($('cl_visit_ref').value) fillSelectedVisit();
+        else clearVisitFields();
+      } catch (error) {
+        if (token !== state.visitLoadToken) return;
+        $('cl_visit_ref').innerHTML = '<option value="">تعذر تحميل الزيارات</option>';
+        setTechnicianNotice('تعذر تحميل الزيارات: ' + error.message, 'warn');
       }
     }
 
@@ -1209,37 +1486,41 @@
       });
     }
 
-    function fillSelectedVisit() {
+    async function fillSelectedVisit() {
+      if (getEditingChecklist()) return;
       const visitId = $('cl_visit_ref').value;
-      if (!visitId) {
-        clearVisitFields();
-        return;
-      }
-      const db = window.parent.appDb;
-      db.collection('siteVisits').doc(visitId).get().then(doc => {
-        if(doc.exists){
-          const v = { id: doc.id, ...doc.data() };
-          if (isTechnicianMode() && (!isRecordForCurrentTechnician(v) || isVisitCompleted(v))) {
-            const identity = getCurrentTechnicianIdentity();
-            $('cl_visit_ref').value = '';
-            clearVisitFields();
-            if (identity.matchedTechId) loadVisitsForTech(identity.matchedTechId);
-            return;
-          }
-          applyVisitFields(v);
+      const technicianId = $('cl_technician').value;
+      if (!visitId) { clearVisitFields(); return; }
+      try {
+        const snapshot = await window.parent.appDb.collection('siteVisits').doc(visitId).get();
+        if (getEditingChecklist() || $('cl_visit_ref').value !== visitId || $('cl_technician').value !== technicianId) return;
+        if (!snapshot.exists) { clearVisitFields(); return; }
+        const visit = { id:snapshot.id, ...snapshot.data() };
+        if (isVisitCompleted(visit) || (isTechnicianMode() && !isRecordForCurrentTechnician(visit))) {
+          $('cl_visit_ref').value = '';
+          clearVisitFields();
+          await loadVisitsForTech(technicianId);
+          return;
         }
-      });
+        applyVisitFields(visit);
+      } catch (error) { setTechnicianNotice('تعذر تحميل بيانات الزيارة: ' + error.message, 'warn'); }
     }
 
-    window.openChecklistLocally = async (id) => {
-      const r = state.checklists.find(x => x.id === id); if(!r) return;
-      $('editingChecklistId').value = r.id; $('cl_technician').value = r.technicianDocId || '';
-      await loadVisitsForTech(r.technicianDocId, r.visitDocId);
-      const m = { technicianEmail:'cl_technician_email', technicianId:'cl_technician_id', city:'cl_city', region:'cl_region', brand:'cl_brand', department:'cl_department', brandKey:'cl_brandKey', branchId:'cl_branch_id', locationSite:'cl_location', visitDate:'cl_visit_date', month:'cl_month', branchManager:'cl_branch_manager', visitScheduled:'cl_visit_scheduled', visitType:'cl_visit_type' };
-      Object.keys(m).forEach(k => { if($(m[k]) && k !== 'visitType') $(m[k]).value = r[k] || ''; });
-      setSelectedVisitTypes(Array.isArray(r.visitTypes) ? r.visitTypes : r.visitType);
-      if ($('cl_include_all_items')) $('cl_include_all_items').value = String(r.includeAllChecklistItems === true);
-      renderDynamicFormSafe(r.dynamicAnswers || {});
+    window.openChecklistLocally = async id => {
+      if (!state.canEdit) return;
+      const record = state.checklists.find(item => String(item.id) === String(id));
+      if (!record) return;
+      state.visitLoadToken++;
+      $('editingChecklistId').value = record.id;
+      renderTechnicianSelector();
+      await loadVisitsForTech(record.technicianDocId, record.visitDocId || record.linkedVisitId);
+      const fields = { technicianEmail:'cl_technician_email', city:'cl_city', region:'cl_region', brand:'cl_brand', department:'cl_department', brandKey:'cl_brandKey', branchId:'cl_branch_id', locationSite:'cl_location', visitDate:'cl_visit_date', month:'cl_month', branchManager:'cl_branch_manager', visitScheduled:'cl_visit_scheduled' };
+      Object.keys(fields).forEach(key => { if ($(fields[key])) $(fields[key]).value = record[key] || ''; });
+      $('cl_technician_id').value = record.technicianEmpId || record.technicianId || getHistoricalTechnician(record).empId || '';
+      setSelectedVisitTypes(Array.isArray(record.visitTypes) ? record.visitTypes : record.visitType);
+      if ($('cl_include_all_items')) $('cl_include_all_items').value = String(record.includeAllChecklistItems === true);
+      $('newFormBtn').style.display = 'block';
+      renderDynamicFormSafe(record.dynamicAnswers || {});
     };
 
     function stopChecklistListeners() {
@@ -1254,6 +1535,7 @@
       });
       state.checklists = Array.from(rowMap.values())
         .sort((a, b) => String(b.createdAt || b.visitDate || '').localeCompare(String(a.createdAt || a.visitDate || '')));
+      state.checklistsLoaded = true;
       if (state.canEdit) renderTable();
       else {
         const identity = getCurrentTechnicianIdentity();
@@ -1263,68 +1545,134 @@
 
     function listenChecklists() {
       const db = window.parent.appDb;
+      const identity = getCurrentTechnicianIdentity();
+      const key = state.canEdit ? 'admin' : identity.rawValues.map(norm).filter(Boolean).sort().join('|');
+      if (state.historyKey === key && state.checklistUnsubs.length) return;
+      state.historyKey = key;
       stopChecklistListeners();
+      state.checklistsLoaded = false;
+      state.checklists = [];
 
       if (state.canEdit) {
-        const unsub = db.collection('branch_checklists').orderBy('createdAt','desc').onSnapshot(snap => {
-          state.checklists = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+        const unsub = db.collection('branch_checklists').onSnapshot(snap => {
+          state.checklists = snap.docs.map(d => ({ id: d.id, ...d.data() }))
+            .sort((a,b) => String(b.createdAt || b.visitDate || '').localeCompare(String(a.createdAt || a.visitDate || '')));
+          state.checklistsLoaded = true;
           renderTable();
+          const selected = $('cl_technician').value;
+          if (selected && !getEditingChecklist()) loadVisitsForTech(selected);
+        }, error => {
+          setTechnicianNotice('تعذر تحميل السجلات المحفوظة: ' + error.message, 'warn');
         });
         state.checklistUnsubs.push(unsub);
         return;
       }
 
       const rowMap = new Map();
-      const identity = getCurrentTechnicianIdentity();
       if (!identity.matchedTechId) {
         state.checklists = [];
         return;
       }
 
-      const fields = ['technicianEmpId', 'technicianDocId', 'technicianAuthId', 'technicianEmail'];
-      const values = identity.rawValues
-        .map(v => String(v || '').trim())
-        .filter(Boolean)
-        .filter((value, index, arr) => arr.findIndex(item => norm(item) === norm(value)) === index)
-        .slice(0, 20);
-
-      fields.forEach(field => {
-        values.forEach(value => {
-          const unsub = db.collection('branch_checklists').where(field, '==', value).onSnapshot(
-            snap => mergeChecklistRows(rowMap, snap),
-            err => console.warn('branch_checklists technician listener failed', field, err)
-          );
-          state.checklistUnsubs.push(unsub);
+      const fields = ['technicianEmpId','technicianDocId','technicianAuthId','technicianEmail'];
+      const values = buildFirestoreLookupValues(identity.rawValues).slice(0,20);
+      const requests = fields.flatMap(field => values.map(value => ({ field, value, key:field+':'+typeof value+':'+String(value) })));
+      const pending = new Set(requests.map(request => request.key));
+      const snapshots = new Map();
+      function refreshHistory() {
+        if (state.historyKey !== key) return;
+        rowMap.clear();
+        snapshots.forEach(snapshot => snapshot.docs.forEach(doc => {
+          const row = { id:doc.id, ...doc.data() };
+          if (isRecordForCurrentTechnician(row)) rowMap.set(doc.id,row);
+        }));
+        state.checklists = Array.from(rowMap.values()).sort((a,b) => String(b.createdAt || b.visitDate || '').localeCompare(String(a.createdAt || a.visitDate || '')));
+        state.checklistsLoaded = pending.size === 0 && snapshots.size > 0;
+        if (state.checklistsLoaded) {
+          const selected = $('cl_technician').value;
+          if (selected && !getEditingChecklist()) loadVisitsForTech(selected);
+        } else if (!pending.size) setTechnicianNotice('تعذر تحميل السجلات المحفوظة للفني.', 'warn');
+      }
+      requests.forEach(request => {
+        const unsub = db.collection('branch_checklists').where(request.field,'==',request.value).onSnapshot(snapshot => {
+          pending.delete(request.key);
+          snapshots.set(request.key,snapshot);
+          refreshHistory();
+        }, error => {
+          pending.delete(request.key);
+          console.warn('branch_checklists technician listener failed',request.field,error);
+          refreshHistory();
         });
+        state.checklistUnsubs.push(unsub);
+      });
+    }
+
+    function listenChecklistUserProfiles() {
+      if (state.usersUnsub) { state.usersUnsub(); state.usersUnsub = null; }
+      const db = window.parent.appDb;
+      const mode = state.canEdit ? 'all' : 'self';
+      const ref = mode === 'all' ? db.collection('app_users') : db.collection('app_users').doc(state.currentUser.uid);
+      state.usersUnsub = ref.onSnapshot(snapshot => {
+        const docs = snapshot.docs || (snapshot.exists ? [snapshot] : []);
+        state.technicianSources.app_users = docs.map(doc => normalizeEmployeeAsTechnician(doc.data() || {}, doc.id, 'app_users'));
+        state.rosterLoading.app_users = false;
+        delete state.rosterErrors.app_users;
+        const own = docs.find(doc => doc.id === state.currentUser.uid);
+        const previousCanEdit = state.canEdit;
+        if (own) {
+          state.userProfile = { ...own.data(), uid:state.currentUser.uid, email:own.data().email || state.currentUser.email };
+          state.canEdit = canManageChecklists(state.userProfile);
+        } else {
+          state.canEdit = false;
+        }
+        if (previousCanEdit !== state.canEdit) {
+          $('editingChecklistId').value = '';
+          state.historyKey = '';
+          applyPrivacyUI();
+        }
+        refreshTechnicianRoster();
+        listenChecklists();
+        if ((state.canEdit ? 'all' : 'self') !== mode) listenChecklistUserProfiles();
+      }, error => {
+        state.rosterLoading.app_users = false;
+        state.rosterErrors.app_users = error.message || String(error);
+        state.technicianSources.app_users = [];
+        refreshTechnicianRoster();
       });
     }
 
     async function boot() {
       const db = window.parent.appDb;
-      if (isTechnicianMode()) {
-        renderTechnicianSelector();
-        listenChecklists();
-      }
-      db.collection('employees').onSnapshot(snap => {
+      updateTableHeaders();
+      listenChecklists();
+      renderTechnicianSelector();
+      db.collection('employees').onSnapshot(snapshot => {
         state.employeeLookupError = false;
-        state.technicianSources.employees = snap.docs.map(d => normalizeEmployeeAsTechnician(d.data() || {}, d.id)).filter(t => t.status !== 'inactive' && (String(t.employeeType || t.type || '').toLowerCase() === 'technician' || String(t.jobTitle || t.title || t.position || '').toLowerCase().includes('technician') || String(t.jobTitle || '').includes('فني') || t.isTechnician === true));
-        mergeTechnicianSources();
-        renderTechnicianSelector();
+        state.technicianSources.employees = snapshot.docs.map(doc => normalizeEmployeeAsTechnician(doc.data() || {}, doc.id, 'employees'));
+        state.rosterLoading.employees = false;
+        delete state.rosterErrors.employees;
+        refreshTechnicianRoster();
         listenChecklists();
-      }, err => {
+      }, error => {
         state.employeeLookupError = true;
-        console.warn('employees technician lookup failed; using app_users profile fallback', err);
-        renderTechnicianSelector();
-        listenChecklists();
+        state.rosterLoading.employees = false;
+        state.rosterErrors.employees = error.message || String(error);
+        state.technicianSources.employees = [];
+        refreshTechnicianRoster();
       });
-      db.collection('technicians').onSnapshot(snap => {
-        state.technicianSources.technicians = snap.docs.map(d => normalizeEmployeeAsTechnician(d.data() || {}, d.id));
-        mergeTechnicianSources();
-        renderTechnicianSelector();
+      db.collection('technicians').onSnapshot(snapshot => {
+        state.technicianSources.technicians = snapshot.docs.map(doc => normalizeEmployeeAsTechnician(doc.data() || {}, doc.id, 'technicians'));
+        state.rosterLoading.technicians = false;
+        delete state.rosterErrors.technicians;
+        refreshTechnicianRoster();
         listenChecklists();
-      }, err => {
-        console.warn('technicians lookup failed; using employees/profile fallback', err);
+      }, error => {
+        state.rosterLoading.technicians = false;
+        state.rosterErrors.technicians = error.message || String(error);
+        state.technicianSources.technicians = [];
+        refreshTechnicianRoster();
       });
+      listenChecklistUserProfiles();
       db.collection('branches').onSnapshot(snap => {
         state.branchLookupError = false;
         state.branches = snap.docs.map(d => {
@@ -1333,7 +1681,7 @@
         });
         const identity = getCurrentTechnicianIdentity();
         if ($('cl_visit_ref').value) fillSelectedVisit();
-        else if (identity.matchedTechId) loadVisitsForTech(identity.matchedTechId);
+        else if ($('cl_technician').value) loadVisitsForTech($('cl_technician').value);
       }, err => {
         state.branchLookupError = true;
         console.warn('branches lookup failed; city and region may be blank', err);
@@ -1351,7 +1699,8 @@
       $('cl_technician').onchange = (e) => {
         if (isTechnicianMode()) return;
         const t = state.technicians.find(x => String(x.id) === String(e.target.value) || String(x._docId) === String(e.target.value));
-        if(t){ fillTechnicianFields(t); loadVisitsForTech(e.target.value); }
+        if(t){ clearVisitFields(); $('cl_visit_ref').innerHTML = '<option value="">جاري تحميل الزيارات غير المكتملة...</option>'; fillTechnicianFields(t); loadVisitsForTech(e.target.value); }
+        else { state.visitLoadToken++; clearVisitFields(); $('cl_technician_email').value = ''; $('cl_technician_id').value = ''; $('cl_visit_ref').innerHTML = '<option value="">اختر الفني أولاً</option>'; $('cl_visit_ref').disabled = true; $('saveChecklistBtn').disabled = true; }
       };
       $('cl_visit_ref').onchange = fillSelectedVisit;
     }
