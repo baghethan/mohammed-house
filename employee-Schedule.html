@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Employee Management v1.9.2 - Login UID Link</title>
+  <title>Employee Management v1.10.0 - Training Terms</title>
   <script src="https://cdn.sheetjs.com/xlsx-0.20.1/package/dist/xlsx.full.min.js"></script>
   <style>
     :root{
@@ -90,6 +90,16 @@
     .employee-group-heading th { text-align:start; background:var(--group-bg); color:var(--group-ink); padding:10px 14px; position:static; }
     .employee-group-count { display:inline-block; margin-inline-start:9px; padding:2px 8px; border-radius:999px; background:#fff; color:var(--group-ink); }
     .employee-group-row .emp-name { border-inline-start:4px solid var(--group-ink); }
+    .hidden{display:none!important}
+    .training-term{grid-column:1/-1;background:#f8fbff;border:1px solid #cfe0f5;border-radius:14px;padding:16px}
+    .training-toggle{display:flex;align-items:center;gap:9px;margin:0;font-size:12px}
+    .training-toggle input{width:18px;min-height:18px;height:18px;accent-color:var(--primary)}
+    .training-term .form-grid{margin-top:14px;grid-template-columns:repeat(3,minmax(140px,1fr))}
+    .training-state{margin-top:10px;color:var(--primary);font-size:12px;font-weight:800}
+    .training-state.expired{color:var(--danger-t)}
+    .training-period-cell{min-width:190px;font-size:11px;line-height:1.8}
+    .training-expired-note{color:var(--danger-t);font-size:12px;font-weight:800;margin-bottom:12px}
+    @media(max-width:980px){.training-term .form-grid{grid-template-columns:1fr}}
   </style>
 </head>
 <body>
@@ -99,7 +109,7 @@
     <div class="brand">
       <img src="LOGO-almajdouie.png" alt="Almajdouie Motors" />
       <div>
-        <h2 class="title"><span id="pageTitle">إدارة سجل الموظفين (مزامنة تلقائية)</span><span class="version-badge">v1.9.2</span></h2>
+        <h2 class="title"><span id="pageTitle">إدارة سجل الموظفين (مزامنة تلقائية)</span><span class="version-badge">v1.10.0</span></h2>
         <p class="subtitle" id="pageSubtitle">إضافة وتحديث بيانات الموظفين وربطها مع الجدول وخطة الإجازات</p>
       </div>
     </div>
@@ -173,6 +183,16 @@
         <label for="empWeeklyOrder">ترتيب الجدول</label>
         <input id="empWeeklyOrder" type="number" min="1" step="1" placeholder="1 = يظهر فوق" />
       </div>
+      <div id="trainingTermPanel" class="training-term hidden">
+        <label class="training-toggle"><input id="empTrainingTermEnabled" type="checkbox" checked /><span id="trainingTermToggleLabel">تفعيل مدة التدريب والانتهاء التلقائي</span></label>
+        <div id="trainingTermDates" class="form-grid">
+          <div><label for="empTrainingStartDate">تاريخ بداية التدريب</label><input id="empTrainingStartDate" type="date" /></div>
+          <div><label for="empTrainingMonths">المدة بالأشهر</label><input id="empTrainingMonths" type="number" min="1" max="1200" step="1" value="6" /></div>
+          <div><label for="empTrainingEndDate">تاريخ النهاية — آخر يوم</label><input id="empTrainingEndDate" type="date" readonly /></div>
+        </div>
+        <div id="trainingTermState" class="training-state" role="status" aria-live="polite"></div>
+        <p id="trainingTermHelp" class="note">آخر يوم يُحسب تلقائيًا. يتحول المنتهي إلى غير نشط في اليوم التالي بتوقيت السعودية، وتبقى بياناته محفوظة.</p>
+      </div>
     </div>
     <div class="actions-row">
       <button class="btn2" id="saveEmployeeBtn" type="button">حفظ الموظف</button>
@@ -195,11 +215,13 @@
         </select>
         <button class="soft-btn" id="exportExcelBtn" type="button">تنزيل Excel</button>
         <button class="btn" id="importExcelBtn" type="button">رفع Excel</button>
+        <label class="training-toggle"><input id="showExpiredTraining" type="checkbox" /><span id="showExpiredTrainingLabel">إظهار المنتهية مدتهم</span></label>
         <input id="importExcelInput" type="file" accept=".xlsx,.xls,.csv" hidden />
         <span class="import-status" id="importStatus" role="status" aria-live="polite"></span>
         <div class="count-pill" id="empCount">0 موظف</div>
       </div>
     </div>
+    <div id="trainingExpirySummary" class="training-expired-note hidden" role="status"></div>
     <div class="table-wrap">
       <table>
         <thead id="employeeTableHead">
@@ -213,13 +235,14 @@
             <th>نوع الدوام</th>
             <th>الروتيشن</th>
             <th>الحالة</th>
+            <th>مدة التدريب</th>
             <th>ترتيب الجدول</th>
             <th>المصدر</th>
             <th>الإجراءات</th>
           </tr>
         </thead>
         <tbody id="empTableBody">
-          <tr><td class="empty" colspan="12">جاري تحميل الموظفين...</td></tr>
+          <tr><td class="empty" colspan="13">جاري تحميل الموظفين...</td></tr>
         </tbody>
       </table>
     </div>
@@ -235,8 +258,80 @@ import {
   setDoc,
   collection,
   writeBatch,
+  runTransaction,
   deleteDoc
 } from 'https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js';
+
+const TrainingTerm = (() => {
+  const TIME_ZONE = 'Asia/Riyadh';
+  const DATE_FIELDS = ['trainingTermEnabled','trainingStartDate','trainingDurationMonths','trainingEndDate'];
+
+  function dayKey(year, month, day) {
+    if (!Number.isInteger(year) || year < 100 || year > 9999) return '';
+    const value = new Date(Date.UTC(year,month-1,day));
+    if (value.getUTCFullYear() !== year || value.getUTCMonth() !== month-1 || value.getUTCDate() !== day) return '';
+    return String(year).padStart(4,'0')+'-'+String(month).padStart(2,'0')+'-'+String(day).padStart(2,'0');
+  }
+
+  function dateOnly(value) {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(value || '').trim());
+    return match ? dayKey(Number(match[1]),Number(match[2]),Number(match[3])) : '';
+  }
+
+  function today(now = new Date()) {
+    const parts = new Intl.DateTimeFormat('en-CA',{timeZone:TIME_ZONE,year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(now);
+    const values = Object.fromEntries(parts.map(part => [part.type,part.value]));
+    return `${values.year}-${values.month}-${values.day}`;
+  }
+
+  function isTraining(record) {
+    const value = String(record.jobTitle || record.jobTitleAr || record.position || record.title || record.role || '').trim().toLowerCase();
+    return /تمهير|متدرب|تدريب|\b(tamheer|trainee|intern|student|internship|coop|co-op)\b/.test(value);
+  }
+
+  function monthsValue(value) {
+    const months = Number(value);
+    return Number.isSafeInteger(months) && months > 0 && months <= 1200 ? months : null;
+  }
+
+  function endDate(startValue, durationValue) {
+    const start = dateOnly(startValue), months = monthsValue(durationValue);
+    if (!start || !months) return '';
+    const [year,month,day] = start.split('-').map(Number);
+    const first = new Date(Date.UTC(year,month-1+months,1));
+    if (first.getUTCFullYear() > 9999) return '';
+    const lastDay = new Date(Date.UTC(first.getUTCFullYear(),first.getUTCMonth()+1,0)).getUTCDate();
+    // The end date is inclusive; the employee expires on the following day.
+    const result = new Date(Date.UTC(first.getUTCFullYear(),first.getUTCMonth(),Math.min(day,lastDay)));
+    result.setUTCDate(result.getUTCDate()-1);
+    return dayKey(result.getUTCFullYear(),result.getUTCMonth()+1,result.getUTCDate());
+  }
+
+  function state(record, date = today()) {
+    const configured = DATE_FIELDS.some(field => Object.prototype.hasOwnProperty.call(record,field));
+    const start = dateOnly(record.trainingStartDate);
+    const months = monthsValue(record.trainingDurationMonths);
+    const enabled = typeof record.trainingTermEnabled === 'boolean' ? record.trainingTermEnabled : Boolean(start && months);
+    const end = endDate(start,months) || dateOnly(record.trainingEndDate);
+    const expired = isTraining(record) && enabled && Boolean(end) && date > end;
+    return {configured,enabled,start,months,end,expired};
+  }
+
+  function fields(record) {
+    const term = state(record);
+    return term.configured ? {trainingTermEnabled:term.enabled,trainingStartDate:term.start,trainingDurationMonths:term.months,trainingEndDate:term.end} : {};
+  }
+
+  function expiryPatch(record, date = today(), instant = new Date().toISOString()) {
+    const term = state(record,date);
+    if (!term.expired || (record.active === false && String(record.status || '').toLowerCase() === 'inactive')) return null;
+    return {active:false,status:'inactive',trainingAutoDeactivated:true,trainingExpiredAt:instant,trainingExpiryProcessedFor:term.end,updatedAt:instant};
+  }
+
+  return {TIME_ZONE,dateOnly,today,isTraining,monthsValue,endDate,state,fields,expiryPatch};
+})();
+
+
 
 let emps = [];
 let employeeRecords = [];
@@ -247,6 +342,9 @@ let legacyMigrationStarted = false;
 let shiftHistoryMigrationStarted = false;
 let currentAuthUser = null;
 let currentUserProfile = null;
+let trainingExpiryInFlight = false;
+let trainingExpirySyncFailed = false;
+const trainingExpiryAttempts = new Map();
 const scheduleDocRef = doc(db, 'schedule', 'jadwal_v6');
 const $ = id => document.getElementById(id);
 const EMPLOYEE_JOB_TITLES = ['المدير', 'المشرف', 'الفني', 'التمهير', 'المتدرب'];
@@ -279,7 +377,7 @@ const JOB_TITLE_LABELS = {
 };
 const I18N = {
   ar: {
-    documentTitle: 'إدارة الموظفين v1.9.2 - ربط Login UID',
+    documentTitle: 'إدارة الموظفين v1.10.0 - ربط Login UID',
     pageTitle: 'إدارة سجل الموظفين (مزامنة تلقائية)',
     pageSubtitle: 'إضافة وتحديث بيانات الموظفين وربطها مع الجدول وخطة الإجازات',
     reload: 'تحديث',
@@ -355,10 +453,27 @@ const I18N = {
     alertSaveFailed: error => `تعذر حفظ التعديل: ${error}`,
     noAddPermission: 'لا توجد لديك صلاحية إضافة موظف جديد. يمكنك مراجعة مسؤول النظام لتفعيلها من Employee Actions.',
     confirmDeleteSynced: 'سيتم حذف هذا الموظف نهائياً من سجل employees. هل تريد المتابعة؟',
-    confirmDelete: 'هل تريد حذف هذا الموظف؟'
+    confirmDelete: 'هل تريد حذف هذا الموظف؟',
+    trainingTermToggle: 'تفعيل مدة التدريب والانتهاء التلقائي',
+    labelTrainingStart: 'تاريخ بداية التدريب',
+    labelTrainingMonths: 'المدة بالأشهر',
+    labelTrainingEnd: 'تاريخ النهاية — آخر يوم',
+    trainingHelp: 'آخر يوم يُحسب تلقائيًا. يتحول المنتهي إلى غير نشط في اليوم التالي بتوقيت السعودية، وتبقى بياناته محفوظة.',
+    trainingDisabled: 'الانتهاء التلقائي غير مفعّل لهذا الموظف.',
+    trainingMissing: 'أدخل تاريخ البداية والمدة، مثل 6 أو 12 شهرًا.',
+    trainingUntil: date => `آخر يوم ضمن المدة: ${date}.`,
+    trainingExpired: date => `انتهت المدة في ${date}. مدّد المدة قبل إعادة التفعيل.`,
+    trainingNoTerm: 'مدة غير محددة',
+    trainingMonths: count => `${count} شهر`,
+    thTrainingPeriod: 'مدة التدريب',
+    showExpiredTraining: 'إظهار المنتهية مدتهم',
+    hiddenExpiredTraining: count => `تم إخفاء ${count} من التمهير والمتدربين المنتهية مدتهم. يمكنك إظهارهم للتعديل أو التمديد.`,
+    invalidTraining: 'أدخل تاريخ بداية صحيحًا ومدة كاملة بالأشهر لتفعيل الانتهاء التلقائي.',
+    extendTrainingFirst: 'انتهت مدة التدريب. مدّدها من زر التعديل قبل إعادة التفعيل.',
+    expirySyncError: 'تعذر حفظ بعض حالات الانتهاء تلقائيًا. تحقق من صلاحية تعديل حالة الموظف.'
   },
   en: {
-    documentTitle: 'Employee Management v1.9.2 - Login UID Link',
+    documentTitle: 'Employee Management v1.10.0 - Login UID Link',
     pageTitle: 'Employee Management (Auto Sync)',
     pageSubtitle: 'Add and update employees linked to the schedule and vacation plan',
     reload: 'Refresh',
@@ -434,7 +549,24 @@ const I18N = {
     alertSaveFailed: error => `Could not save the change: ${error}`,
     noAddPermission: 'You do not have permission to add a new employee. Ask an administrator to enable it from Employee Actions.',
     confirmDeleteSynced: 'This employee will be permanently deleted from employees. Continue?',
-    confirmDelete: 'Delete this employee?'
+    confirmDelete: 'Delete this employee?',
+    trainingTermToggle: 'Enable training period and automatic expiry',
+    labelTrainingStart: 'Training Start Date',
+    labelTrainingMonths: 'Duration in Months',
+    labelTrainingEnd: 'End Date — Last Active Day',
+    trainingHelp: 'The last active day is calculated automatically. Expired trainees become inactive on the following day in Saudi time; their records are retained.',
+    trainingDisabled: 'Automatic expiry is not enabled for this employee.',
+    trainingMissing: 'Enter a start date and a duration, such as 6 or 12 months.',
+    trainingUntil: date => `Last active day: ${date}.`,
+    trainingExpired: date => `The training period ended on ${date}. Extend it before reactivating.`,
+    trainingNoTerm: 'No training period set',
+    trainingMonths: count => `${count} months`,
+    thTrainingPeriod: 'Training Period',
+    showExpiredTraining: 'Show Expired Trainees',
+    hiddenExpiredTraining: count => `${count} expired Tamheer/trainee records are hidden. Show them to edit or extend their period.`,
+    invalidTraining: 'Enter a valid start date and a whole number of months to enable automatic expiry.',
+    extendTrainingFirst: 'The training period has ended. Extend it using Edit before reactivating.',
+    expirySyncError: 'Some automatic expiry updates could not be saved. Check employee status edit permission.'
   }
 };
 let currentLang = getInitialLanguage();
@@ -550,6 +682,7 @@ function tableHeadHtml() {
       <th>${t('thShift')}</th>
       <th>${t('thRotation')}</th>
       <th>${t('thStatus')}</th>
+      <th>${t('thTrainingPeriod')}</th>
       <th>${t('thWeeklyOrder') || (isArabic() ? 'ترتيب الجدول' : 'Schedule Order')}</th>
       <th>${t('thSource')}</th>
       <th>${t('thActions')}</th>
@@ -681,6 +814,12 @@ function applyLanguage({ rerender = false } = {}) {
   setText('employeeSortByName', 'sortName');
   setText('exportExcelBtn', 'exportExcel');
   setText('importExcelBtn', 'importExcel');
+  setText('trainingTermToggleLabel', 'trainingTermToggle');
+  setText('trainingTermHelp', 'trainingHelp');
+  setText('showExpiredTrainingLabel', 'showExpiredTraining');
+  setLabel('empTrainingStartDate', 'labelTrainingStart');
+  setLabel('empTrainingMonths', 'labelTrainingMonths');
+  setLabel('empTrainingEndDate', 'labelTrainingEnd');
   setLabel('empNum', 'labelEmpNum');
   setLabel('empName', 'labelEmpName');
   setLabel('empDept', 'labelEmpDept');
@@ -713,13 +852,14 @@ function applyLanguage({ rerender = false } = {}) {
   $('empStatus').value = statusValueCurrent;
   $('employeeTableHead').innerHTML = tableHeadHtml();
   if (!employeesLoaded && !emps.length) {
-    $('empTableBody').innerHTML = `<tr><td class="empty" colspan="12">${t('loading')}</td></tr>`;
+    $('empTableBody').innerHTML = `<tr><td class="empty" colspan="13">${t('loading')}</td></tr>`;
   }
 
   const editingId = $('editingId').value;
   const editingEmp = editingId ? emps.map(normalizeEmployee).find(item => String(item.id) === String(editingId)) : null;
   updateFormNote(editingEmp);
   applyActionPermissions();
+  syncTrainingForm();
 
   if (rerender) render();
 }
@@ -916,6 +1056,70 @@ function todayDateOnly() {
   return normalizeDateOnly(new Date());
 }
 
+function syncTrainingForm() {
+  const isTraining = TrainingTerm.isTraining({jobTitle:$('empJob').value});
+  const enabled = $('empTrainingTermEnabled').checked;
+  $('trainingTermPanel').classList.toggle('hidden', !isTraining);
+  $('trainingTermDates').classList.toggle('hidden', !enabled);
+  const end = TrainingTerm.endDate($('empTrainingStartDate').value,$('empTrainingMonths').value);
+  $('empTrainingEndDate').value = end;
+  const expired = isTraining && enabled && end && TrainingTerm.today() > end;
+  $('empStatus').disabled = Boolean(expired);
+  if (expired) $('empStatus').value = 'false';
+  const message = !enabled ? t('trainingDisabled') : !end ? t('trainingMissing') : expired ? t('trainingExpired',end) : t('trainingUntil',end);
+  $('trainingTermState').textContent = isTraining ? message : '';
+  $('trainingTermState').classList.toggle('expired', Boolean(expired));
+}
+
+function trainingPeriodCell(emp) {
+  if (!TrainingTerm.isTraining(emp)) return '—';
+  const term = TrainingTerm.state(emp);
+  if (!term.enabled || !term.end) return `<span class="muted">${escapeHtml(t('trainingNoTerm'))}</span>`;
+  return `<div>${escapeHtml(term.start)} — ${escapeHtml(term.end)}</div><div class="muted">${escapeHtml(t('trainingMonths',term.months))}</div>${term.expired ? `<div class="training-state expired">${escapeHtml(t('statusHidden'))}</div>` : ''}`;
+}
+
+function canProcessTrainingExpiries() {
+  const profile = getEffectiveUserProfile();
+  return hasFullEmployeeActionAccess() || (Array.isArray(profile?.permissions_employee_actions) && profile.permissions_employee_actions.includes(EMPLOYEE_ACTIONS.editStatus));
+}
+
+async function processExpiredTrainingEmployees() {
+  if (trainingExpiryInFlight || !employeesLoaded || !canProcessTrainingExpiries()) return;
+  const now = Date.now();
+  const candidates = employeeRecords.filter(record => TrainingTerm.expiryPatch(record) && now - (trainingExpiryAttempts.get(record.id) || 0) > 60000);
+  if (!candidates.length) return;
+  trainingExpiryInFlight = true;
+  trainingExpirySyncFailed = false;
+  try {
+    for (const employee of candidates) {
+      trainingExpiryAttempts.set(employee.id,now);
+      try {
+        await runTransaction(db, async transaction => {
+          const ref = doc(db,'employees',employee.id);
+          const snapshot = await transaction.get(ref);
+          if (!snapshot.exists()) return;
+          const patch = TrainingTerm.expiryPatch(snapshot.data());
+          if (patch) transaction.update(ref,patch);
+        });
+      } catch (error) {
+        trainingExpirySyncFailed = true;
+        logFirebaseError('Training expiry update failed',error);
+      }
+    }
+  } finally {
+    trainingExpiryInFlight = false;
+    render();
+  }
+}
+
+function checkTrainingExpiryNow() {
+  if (!employeesLoaded) return;
+  emps = dedupeEmployees(getExternalEmployees());
+  render();
+  syncTrainingForm();
+  processExpiredTrainingEmployees();
+}
+
 function normalizeShiftHistory(history) {
   const rows = (Array.isArray(history) ? history : []).map((item, index) => {
     const effectiveFrom = normalizeDateOnly(item?.effectiveFrom || item?.from || item?.date || item?.start);
@@ -1060,8 +1264,10 @@ function normalizeScheduleOrder(value) {
 function normalizeEmployee(emp) {
   const rot = normalizeRotation(emp.rotType || emp.rotation);
   const shiftHistory = normalizeShiftHistory(emp.shiftHistory);
+  const term = TrainingTerm.state(emp);
   return {
     ...emp,
+    ...TrainingTerm.fields(emp),
     name: emp.name || '',
     empNum: emp.empNum || emp.empId || emp.employeeId || emp.technicianId || '',
     dept: emp.dept || emp.department || '',
@@ -1069,7 +1275,8 @@ function normalizeEmployee(emp) {
     email: emp.email || '',
     phone: emp.phone || emp.mobile || '',
     loginUid: emp.loginUid || emp.authUid || emp.linkedAppUserUid || '',
-    active: activeFromRecord(emp, true),
+    active: term.expired ? false : activeFromRecord(emp, true),
+    status: term.expired ? 'inactive' : emp.status,
     fixed: fixedFromRecord(emp),
     rotation: rot,
     rotType: rot,
@@ -1085,7 +1292,11 @@ function normalizeExternalEmployee(record, source) {
   const id = String(record.id || record.uid || record.empId || record.empNum || `emp_${Date.now()}`);
   const rot = normalizeRotation(record.rotType || record.rotation);
   const shiftHistory = normalizeShiftHistory(record.shiftHistory);
+  const term = TrainingTerm.state(record);
   return {
+    ...TrainingTerm.fields(record),
+    ...(record.trainingAutoDeactivated !== undefined ? {trainingAutoDeactivated:record.trainingAutoDeactivated} : {}),
+    ...(record.trainingExpiredAt ? {trainingExpiredAt:record.trainingExpiredAt} : {}),
     id,
     empNum: record.empId || record.empNum || record.employeeId || record.technicianId || '',
     name: record.name || record.fullName || 'موظف جديد',
@@ -1094,7 +1305,8 @@ function normalizeExternalEmployee(record, source) {
     email: record.email || '',
     phone: record.phone || record.mobile || '',
     loginUid: record.loginUid || record.authUid || record.linkedAppUserUid || (source === 'app_users' ? id : ''),
-    active: activeFromRecord(record, true),
+    active: term.expired ? false : activeFromRecord(record, true),
+    status: term.expired ? 'inactive' : record.status,
     fixed: fixedFromRecord(record),
     rotation: rot,
     rotType: rot,
@@ -1232,6 +1444,9 @@ function employeeRecordPayload(emp, options = {}) {
     scheduleOrder: normalizeScheduleOrder(normalized.weeklyOrder),
     active,
     status: active ? 'active' : 'inactive',
+    ...TrainingTerm.fields(normalized),
+    ...(TrainingTerm.state(normalized).expired ? {trainingAutoDeactivated:true,trainingExpiredAt:normalized.trainingExpiredAt || new Date().toISOString(),trainingExpiryProcessedFor:normalized.trainingEndDate} : {}),
+    ...(active && normalized.trainingAutoDeactivated ? {trainingAutoDeactivated:false} : {}),
     ...(shiftHistory.length ? { shiftHistory, shiftEffectiveFrom: latestShift.effectiveFrom } : {}),
     updatedAt: new Date().toISOString(),
     source: 'employee-Schedule'
@@ -1245,7 +1460,14 @@ async function saveEmployeeRecord(emp, options = {}) {
 }
 
 async function saveEmployeeRecords(records) {
-  const normalized = records.map(emp => normalizeEmployee({ ...emp, source: 'employees' }));
+  const normalized = records.map(emp => {
+    const index = findEmployeeIndex(emps,emp);
+    const previous = index > -1 ? emps[index] : null;
+    const previousTerm = previous ? TrainingTerm.fields(previous) : {};
+    return normalizeEmployee({ ...previousTerm, ...emp,
+      ...(previous ? {id:previous.id,employeeDocId:previous.employeeDocId || previous.id,loginUid:emp.loginUid || previous.loginUid || ''} : {}),
+      source:'employees' });
+  });
   for (let start = 0; start < normalized.length; start += 450) {
     const batch = writeBatch(db);
     normalized.slice(start, start + 450).forEach(emp => {
@@ -1275,6 +1497,12 @@ function fillForm(emp) {
   $('empStatus').innerHTML = statusOptions(emp?.active === false ? 'false' : 'true');
   $('empStatus').value = emp?.active === false ? 'false' : 'true';
   $('empWeeklyOrder').value = normalizeScheduleOrder(emp?.weeklyOrder ?? emp?.scheduleOrder ?? emp?.sortOrder);
+  const term = TrainingTerm.state(emp || {});
+  $('empTrainingTermEnabled').checked = emp ? term.enabled : true;
+  $('empTrainingStartDate').value = term.start;
+  $('empTrainingMonths').value = term.months || 6;
+  $('empTrainingEndDate').value = term.end;
+  syncTrainingForm();
   updateFormNote(emp);
   applyActionPermissions();
 }
@@ -1293,7 +1521,17 @@ function buildEmployeePayload(existing) {
   }
 
   const rot = normalizeRotation($('empRotation').value);
-  const active = $('empStatus').value === 'true';
+  let trainingFields = TrainingTerm.fields(existing || {});
+  if (TrainingTerm.isTraining({jobTitle})) {
+    const enabled = $('empTrainingTermEnabled').checked;
+    const start = TrainingTerm.dateOnly($('empTrainingStartDate').value);
+    const months = TrainingTerm.monthsValue($('empTrainingMonths').value);
+    const end = TrainingTerm.endDate(start,months);
+    if (enabled && (!start || !months || !end)) { alert(t('invalidTraining')); return null; }
+    trainingFields = {trainingTermEnabled:enabled,trainingStartDate:start,trainingDurationMonths:months,trainingEndDate:end};
+  }
+  const expired = TrainingTerm.state({...trainingFields,jobTitle}).expired;
+  const active = $('empStatus').value === 'true' && !expired;
   const nextFixed = $('empShift').value === 'night';
   const shiftHistory = appendEmployeeShiftChange(existing, nextFixed, $('empShiftEffectiveFrom').value);
   const latestShift = shiftHistory.length ? shiftHistory[shiftHistory.length - 1] : null;
@@ -1304,6 +1542,7 @@ function buildEmployeePayload(existing) {
     name,
     dept: $('empDept').value.trim(),
     jobTitle,
+    ...trainingFields,
     email: $('empEmail').value.trim(),
     phone: $('empPhone').value.trim(),
     loginUid: existing?.loginUid || existing?.authUid || existing?.linkedAppUserUid || '',
@@ -1368,7 +1607,11 @@ function employeeToExcelRow(emp) {
     [headers.rotation]: rotationLabel(normalized.rotType || normalized.rotation),
     [headers.status]: normalized.active !== false ? t('statusActive') : t('statusHidden'),
     [headers.weeklyOrder]: normalizeScheduleOrder(normalized.weeklyOrder),
-    [headers.source]: sourceLabel(normalized)
+    [headers.source]: sourceLabel(normalized),
+    [isArabic() ? 'انتهاء التدريب تلقائيًا' : 'Automatic Training Expiry']: TrainingTerm.state(normalized).enabled,
+    [isArabic() ? 'تاريخ بداية التدريب' : 'Training Start Date']: normalized.trainingStartDate || '',
+    [isArabic() ? 'مدة التدريب بالأشهر' : 'Training Duration Months']: normalized.trainingDurationMonths || '',
+    [isArabic() ? 'تاريخ نهاية التدريب' : 'Training End Date']: normalized.trainingEndDate || ''
   };
 }
 
@@ -1419,6 +1662,22 @@ function excelRowToEmployee(row, index) {
   const rotation = getExcelValue(row, ['الروتيشن', 'rotation', 'Rotation', 'rotType']);
   const status = getExcelValue(row, ['الحالة', 'status', 'active', 'Active']);
   const weeklyOrder = getExcelValue(row, ['ترتيب الجدول', 'scheduleOrder', 'weeklyOrder', 'Sort Order', 'Schedule Order']);
+  const trainingHeaders = ['انتهاء التدريب تلقائيًا','Automatic Training Expiry','trainingTermEnabled','تاريخ بداية التدريب','Training Start Date','trainingStartDate','مدة التدريب بالأشهر','Training Duration Months','trainingDurationMonths','تاريخ نهاية التدريب','Training End Date','trainingEndDate'].map(normalizeExcelHeader);
+  const hasTrainingColumns = Object.keys(row).some(key => trainingHeaders.includes(normalizeExcelHeader(key)));
+  let trainingFields = {};
+  if (hasTrainingColumns) {
+    const rawStart = getExcelValue(row,['تاريخ بداية التدريب','Training Start Date','trainingStartDate']);
+    let start = TrainingTerm.dateOnly(rawStart);
+    if (!start && typeof rawStart === 'number' && XLSX.SSF?.parse_date_code) {
+      const parts = XLSX.SSF.parse_date_code(rawStart);
+      if (parts) start = `${parts.y}-${String(parts.m).padStart(2,'0')}-${String(parts.d).padStart(2,'0')}`;
+    }
+    const months = TrainingTerm.monthsValue(getExcelValue(row,['مدة التدريب بالأشهر','Training Duration Months','trainingDurationMonths']));
+    const enabled = excelBoolean(getExcelValue(row,['انتهاء التدريب تلقائيًا','Automatic Training Expiry','trainingTermEnabled']),Boolean(start && months));
+    const end = TrainingTerm.endDate(start,months);
+    if (enabled && TrainingTerm.isTraining({jobTitle}) && (!start || !months || !end)) throw new Error(t('invalidTraining'));
+    trainingFields = {trainingTermEnabled:enabled,trainingStartDate:start,trainingDurationMonths:months,trainingEndDate:end};
+  }
 
   return normalizeEmployee({
     id: id || `excel_${Date.now()}_${index}`,
@@ -1426,6 +1685,7 @@ function excelRowToEmployee(row, index) {
     name: name || `موظف ${index + 1}`,
     dept,
     jobTitle,
+    ...trainingFields,
     email,
     phone,
     fixed: excelFixedShift(shift),
@@ -1552,15 +1812,21 @@ function render() {
   const collator = new Intl.Collator(currentLang, { sensitivity: 'base', numeric: true });
   const groupForDisplay = employee => byJob || employee.active === false ? employeeGroup(employee) : 'active';
   const groupOrder = byJob ? employeeGroupOrder : ['active', 'inactive'];
-  const rows = emps.map(normalizeEmployee).sort((a, b) =>
+  const allRows = emps.map(normalizeEmployee);
+  const expiredCount = allRows.filter(employee => TrainingTerm.state(employee).expired).length;
+  const showExpired = $('showExpiredTraining').checked;
+  const rows = allRows.filter(employee => showExpired || !TrainingTerm.state(employee).expired).sort((a, b) =>
     groupOrder.indexOf(groupForDisplay(a)) - groupOrder.indexOf(groupForDisplay(b)) ||
     collator.compare(a.name || '', b.name || '')
   );
   renderedEmployeeRows = rows;
   $('empCount').textContent = employeeCountLabel(rows.length);
+  const summary = $('trainingExpirySummary');
+  summary.textContent = [expiredCount && !showExpired ? t('hiddenExpiredTraining',expiredCount) : '', trainingExpirySyncFailed ? t('expirySyncError') : ''].filter(Boolean).join(' ');
+  summary.classList.toggle('hidden', !summary.textContent);
 
   if (!rows.length) {
-    tbody.innerHTML = `<tr><td class="empty" colspan="12">${t('empty')}</td></tr>`;
+    tbody.innerHTML = `<tr><td class="empty" colspan="13">${t('empty')}</td></tr>`;
     return;
   }
 
@@ -1572,7 +1838,7 @@ function render() {
   tbody.innerHTML = rows.map((emp, rowIndex) => {
     const group = groupForDisplay(emp);
     const groupHeading = rowIndex === 0 || groupForDisplay(rows[rowIndex - 1]) !== group
-      ? `<tr class="employee-group employee-group-heading group-${group}"><th colspan="12">${escapeHtml(employeeGroupLabel(group))}<span class="employee-group-count">${groupCounts.get(group)}</span></th></tr>`
+      ? `<tr class="employee-group employee-group-heading group-${group}"><th colspan="13">${escapeHtml(employeeGroupLabel(group))}<span class="employee-group-count">${groupCounts.get(group)}</span></th></tr>`
       : '';
     const source = employeeSource(emp);
     return `
@@ -1603,12 +1869,13 @@ function render() {
           <div class="muted">${rotationLabel(emp.rotType || emp.rotation)}</div>
         </td>
         <td>
-          <select class="compact-select" data-field="active" data-id="${escapeHtml(emp.id)}" data-row-index="${rowIndex}">
+          <select class="compact-select" data-field="active" data-id="${escapeHtml(emp.id)}" data-row-index="${rowIndex}" ${TrainingTerm.state(emp).expired ? 'disabled' : ''}>
             <option value="true" ${emp.active !== false ? 'selected' : ''}>${t('statusActive')}</option>
             <option value="false" ${emp.active === false ? 'selected' : ''}>${t('statusHidden')}</option>
           </select>
           <div><span class="status-pill ${emp.active !== false ? 'status-active' : 'status-hidden'}">${emp.active !== false ? t('statusActive') : t('statusHidden')}</span></div>
         </td>
+        <td class="training-period-cell">${trainingPeriodCell(emp)}</td>
         <td>
           <input class="compact-select" style="max-width:90px;text-align:center" type="number" min="1" step="1" data-field="weeklyOrder" data-id="${escapeHtml(emp.id)}" data-row-index="${rowIndex}" value="${escapeHtml(normalizeScheduleOrder(emp.weeklyOrder))}" />
           <div class="muted">1 = أعلى</div>
@@ -1628,7 +1895,8 @@ function render() {
 
 function bindRenderedEmployeeControls() {
   $('empTableBody').querySelectorAll('[data-field]').forEach(control => {
-    control.disabled = false;
+    const employee = renderedEmployeeRows[Number(control.dataset.rowIndex)];
+    control.disabled = control.dataset.field === 'active' && employee && TrainingTerm.state(employee).expired;
     control.addEventListener('change', () => {
       window.updateEmployeeField(control.dataset.id, control.dataset.field, control.value)
         .catch(window.handleEmployeeActionError);
@@ -1798,9 +2066,11 @@ async function bindCurrentUserProfile() {
 
   applyActionPermissions();
 
+  processExpiredTrainingEmployees();
   onSnapshot(userRef, snap => {
     currentUserProfile = snap.exists() ? { id: snap.id, ...snap.data() } : { email: user.email };
     applyLanguage({ rerender: true });
+    processExpiredTrainingEmployees();
   }, error => logFirebaseError('Employee action permission listener failed', error));
 }
 
@@ -1808,10 +2078,11 @@ async function bindSnapshots() {
   await waitForSignedInUser();
 
   onSnapshot(collection(db, 'employees'), snap => {
-    employeeRecords = snap.docs.map(item => ({ id: item.id, ...item.data() }));
+    employeeRecords = snap.docs.map(item => ({ ...item.data(), id:item.id }));
     emps = dedupeEmployees(getExternalEmployees());
     employeesLoaded = true;
     render();
+    processExpiredTrainingEmployees();
 
     if (!excelImportInProgress) {
       migrateLegacyScheduleEmployees();
@@ -1890,6 +2161,8 @@ window.deleteEmployee = async id => {
 };
 
 window.updateEmployeeField = async (id, field, value) => {
+  const current = emps.find(employee => String(employee.id) === String(id));
+  if (field === 'active' && value === 'true' && current && TrainingTerm.state(current).expired) { alert(t('extendTrainingFirst')); render(); return; }
   if (!requireEmployeeAction(actionForEmployeeField(field))) {
     render();
     return;
@@ -1951,7 +2224,14 @@ $('saveEmployeeBtn').addEventListener('click', () => window.saveEmployee().catch
   alert(t('alertSaveFailed', formatError(error)));
 }));
 $('clearFormBtn').addEventListener('click', () => fillForm(null));
-$('reloadBtn').addEventListener('click', () => applyLanguage({ rerender: true }));
+['empJob','empTrainingTermEnabled','empTrainingStartDate','empTrainingMonths'].forEach(id => {
+  $(id).addEventListener('change',syncTrainingForm);
+  if (id === 'empTrainingMonths') $(id).addEventListener('input',syncTrainingForm);
+});
+$('showExpiredTraining').addEventListener('change',render);
+setInterval(checkTrainingExpiryNow,60000);
+document.addEventListener('visibilitychange',() => { if (!document.hidden) checkTrainingExpiryNow(); });
+$('reloadBtn').addEventListener('click', () => { checkTrainingExpiryNow(); applyLanguage({rerender:true}); });
 $('exportExcelBtn').addEventListener('click', exportEmployeesToExcel);
 $('importExcelBtn').addEventListener('click', () => {
   if (!requireEmployeeAction(EMPLOYEE_ACTIONS.importExcel)) return;
