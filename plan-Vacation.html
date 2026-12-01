@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Vacation Plan v1.4.0 - Conflict Summary and Email - Almajdouie Motors</title>
+  <title>Vacation Plan v1.5.0 - Conflicts by Profession - Almajdouie Motors</title>
   <style>
     :root{
       --primary:#0d2149;
@@ -189,7 +189,7 @@
         <div>
           <h2 class="title">خطة الإجازات</h2>
           <p class="subtitle">Vacation Plan - Almajdouie Motors</p>
-          <span class="version-badge">Version 1.4.0 • Conflict Summary &amp; Email</span>
+          <span class="version-badge">Version 1.5.0 • Conflicts by Profession</span>
         </div>
       </div>
       <button class="btn" id="refreshBtn" type="button">تحديث</button>
@@ -222,7 +222,7 @@
         </div>
       </div>
       <div class="edit-note hidden" id="editNote"></div>
-      <p class="booking-hint">يُمنع التعارض عند إضافة إجازة جديدة فقط، ويظهر اسم صاحب الإجازة المعلقة أو المعتمدة والفترة المتعارضة. الإجازات السابقة تبقى محفوظة ويمكن تعديلها واعتمادها حسب الصلاحيات. الإجازة الملغاة لا تحجز الأيام.</p>
+      <p class="booking-hint">يُمنع التعارض في الطلبات الجديدة داخل المهنة نفسها فقط: الأدمن / المدير مع فئته، والمشرف مع المشرف، والفني مع الفني. تُستخدم المهنة من إدارة الموظفين، وتبقى الإجازات السابقة محفوظة وقابلة للتعديل والاعتماد حسب الصلاحيات. الإجازة الملغاة لا تحجز الأيام.</p>
       <div class="plan-feedback hidden" id="planFeedback" role="alert" tabindex="-1"></div>
     </div>
 
@@ -234,7 +234,7 @@
           <button class="btn2" type="button" id="btnGatherConflicts">جمع التعارضات</button>
         </div>
       </div>
-      <p class="booking-hint">يجمع فترات غياب موظفين مختلفين في الأيام نفسها من الإجازات المسجلة، بما فيها القديمة. اختر الفترات المطلوبة لإعداد بريد يطلب التنسيق وتعديل المواعيد لضمان تغطية الدعم.</p>
+      <p class="booking-hint">يجمع فترات غياب موظفين مختلفين من المهنة نفسها في الأيام نفسها، بما فيها الإجازات القديمة. اختلاف المهنة لا يُعد تعارضًا. اختر الفترات المطلوبة لإعداد بريد يطلب التنسيق وتعديل المواعيد لضمان تغطية الدعم.</p>
       <div class="plan-feedback hidden" id="conflictReportFeedback" role="status" aria-live="polite"></div>
       <div id="conflictResults" class="hidden">
         <div class="list-head" style="margin-top:16px">
@@ -246,7 +246,7 @@
         </div>
         <div class="table-wrap">
           <table class="conflict-table">
-            <thead><tr><th>تحديد</th><th>فترة التداخل</th><th>الموظفون وإجازاتهم المسجلة</th><th>عدد الموظفين</th></tr></thead>
+            <thead><tr><th>تحديد</th><th>المهنة</th><th>فترة التداخل</th><th>الموظفون وإجازاتهم المسجلة</th><th>عدد الموظفين</th></tr></thead>
             <tbody id="conflictReportBody"></tbody>
           </table>
         </div>
@@ -340,6 +340,8 @@ let conflictReportLoaded = false;
 let conflictReportStale = false;
 let conflictReportBusy = false;
 let conflictDraftReady = false;
+let professionDirectoryRecords = [];
+let conflictReportProfessionSignature = '';
 const $ = id => document.getElementById(id);
 
 function escapeHtml(value) {
@@ -383,7 +385,8 @@ function normalizeVacationEmployee(record, source) {
     technicianId: firstValue(record.technicianId, record.empId, record.empNum),
     name: firstValue(record.name, record.fullName, record.displayName, record.full_name, record.employeeName),
     dept: firstValue(record.dept, record.department, record.departmentName, record.section),
-    jobTitle: firstValue(record.jobTitle, record.title, record.position, record.designation, record.role, 'Employee'),
+    jobTitle: firstValue(record.jobTitle, record.jobTitleAr, record.title, record.position, record.designation, record.role, 'Employee'),
+    vacationProfession: professionFromRecord(record),
     role: firstValue(record.role, record.userRole, record.accessLevel, record.jobTitle),
     email: firstValue(record.email, record.workEmail, record.userEmail),
     active: !(record.active === false || record.enabled === false || ['inactive', 'hidden', 'disabled'].includes(status)),
@@ -444,10 +447,103 @@ function refreshEmployeeSources() {
     .filter(emp => emp.id || emp.name || emp.email || emp.empNum)
     .sort((a, b) => String(a.name || a.empNum || '').localeCompare(String(b.name || b.empNum || ''), 'ar'));
   renderEmployees();
+  checkProfessionReportFreshness();
 }
 
 function norm(value) {
   return String(value || '').trim().toLowerCase();
+}
+
+function professionText(value) {
+  return norm(value).normalize('NFKC').replace(/[\u064b-\u065f\u0670\u0640]/g, '').replace(/[أإآ]/g, 'ا').replace(/[\s_-]+/g, ' ').trim();
+}
+
+function genericProfession(value) {
+  return ['employee', 'user', 'موظف', 'الموظف'].includes(professionText(value));
+}
+
+function normalizeVacationProfession(value) {
+  const text = professionText(value);
+  const compact = text.replace(/\s+/g, '');
+  if (!text || ['-', '—', 'none', 'n/a', 'morning', 'night', 'fixed', 'variable', 'shift', 'active', 'inactive', 'hidden', 'صباحي', 'ليلي', 'ثابت', 'متغير'].includes(text)) return '';
+  if (['admin', 'administrator', 'superadmin', 'owner', 'manager', 'المدير', 'مدير', 'ادمن', 'الادمن'].includes(compact) || /(^|\s)(admin|administrator|manager|ادمن|الادمن|مدير|المدير)(\s|$)/.test(text)) return 'admin';
+  if (['supervisor', 'lead', 'teamleader', 'المشرف', 'مشرف', 'المشرفة', 'مشرفة'].includes(compact) || /(^|\s)(supervisor|مشرف|المشرف|مشرفة|المشرفة)(\s|$)/.test(text)) return 'supervisor';
+  if (['tamheer', 'تمهير', 'التمهير'].includes(compact) || /(^|\s)(tamheer|تمهير|التمهير)(\s|$)/.test(text)) return 'tamheer';
+  if (['trainee', 'intern', 'student', 'متدرب', 'المتدرب', 'متدربة', 'المتدربة'].includes(compact) || /(^|\s)(trainee|intern|متدرب|المتدرب|متدربة|المتدربة)(\s|$)/.test(text)) return 'trainee';
+  if (['technician', 'tech', 'فني', 'الفني', 'فنية', 'الفنية'].includes(compact) || /(^|\s)(technician|فني|الفني|فنية|الفنية)(\s|$)/.test(text) || genericProfession(value)) return 'technician';
+  if (/^other:/.test(text)) return text;
+  return `other:${text}`;
+}
+
+function professionFromRecord(record) {
+  if (!record) return '';
+  let generic = '';
+  for (const value of [record.jobTitle, record.jobTitleAr, record.title, record.position, record.designation]) {
+    if (genericProfession(value)) { generic = 'technician'; continue; }
+    const group = normalizeVacationProfession(value);
+    if (group) return group;
+  }
+  if (record.superAdmin === true || record.isAdmin === true) return 'admin';
+  if (record.isSupervisor === true) return 'supervisor';
+  for (const value of [record.role, record.userRole, record.accessLevel, record.professionGroup]) {
+    if (genericProfession(value)) { generic = 'technician'; continue; }
+    const group = normalizeVacationProfession(value);
+    if (group) return group;
+  }
+  return generic;
+}
+
+function professionLabel(group, language = 'ar') {
+  const labels = {
+    admin: ['الأدمن / المدير', 'Admin / Manager'], supervisor: ['المشرف', 'Supervisor'],
+    technician: ['الفني', 'Technician'], tamheer: ['التمهير', 'Tamheer'], trainee: ['المتدرب', 'Trainee']
+  };
+  return labels[group]?.[language === 'en' ? 1 : 0] || (group?.startsWith('other:') ? group.slice(6) : language === 'en' ? 'Unspecified profession' : 'مهنة غير محددة');
+}
+
+function professionRecordMatches(subject, records) {
+  const aliases = reportIdentityAliases(subject);
+  const matches = records.filter(record => {
+    const candidate = reportIdentityAliases({ ...record, employeeDocId: record.employeeDocId || record.id });
+    return aliases.length ? candidate.some(alias => aliases.includes(alias)) : norm(subject.name) && norm(record.name || record.fullName) === norm(subject.name);
+  });
+  if (!aliases.length) return matches.length === 1 ? matches : [];
+  const documentKeys = [subject.employeeDocId, subject.fireId].map(norm).filter(Boolean);
+  const codeKeys = [subject.empId, subject.empNum, subject.employeeId, subject.technicianId].map(norm).filter(Boolean);
+  const rank = record => {
+    if ([record.id, record.employeeDocId].map(norm).some(value => value && documentKeys.includes(value))) return 3;
+    if ([record.empId, record.empNum, record.employeeId, record.technicianId].map(norm).some(value => value && codeKeys.includes(value))) return 2;
+    return 1;
+  };
+  const updatedTime = record => {
+    const value = record.updatedAt || record.createdAt;
+    if (typeof value?.toMillis === 'function') return value.toMillis();
+    if (typeof value?.seconds === 'number') return value.seconds * 1000;
+    return Date.parse(value || '') || 0;
+  };
+  return matches.sort((a, b) => rank(b) - rank(a) || updatedTime(b) - updatedTime(a) || String(a.id || '').localeCompare(String(b.id || '')));
+}
+
+function resolveVacationProfession(subject) {
+  // Current employee-management professions take precedence over permission roles
+  // and historical profession values saved with a leave request.
+  for (const source of [professionDirectoryRecords, employeeRecords, employees, appUserRecords]) {
+    for (const record of professionRecordMatches(subject, source)) {
+      const group = source === employees && Object.prototype.hasOwnProperty.call(record, 'vacationProfession') ? record.vacationProfession : professionFromRecord(record);
+      if (group) return group;
+    }
+  }
+  return professionFromRecord(subject);
+}
+
+function professionSourcesSignature() {
+  const fields = record => [record.id, record.empId, record.empNum, record.employeeId, record.employeeDocId, record.fireId, record.uid, record.authUid, record.loginUid, record.name, record.email,
+    record.jobTitle, record.jobTitleAr, record.title, record.position, record.designation, record.role, record.userRole, record.accessLevel, record.professionGroup, record.vacationProfession, record.isAdmin, record.superAdmin, record.isSupervisor];
+  return JSON.stringify([professionDirectoryRecords, employeeRecords, employees, appUserRecords].map(source => source.map(fields).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)))));
+}
+
+function checkProfessionReportFreshness() {
+  if (conflictReportLoaded && professionSourcesSignature() !== conflictReportProfessionSignature) invalidateConflictReport();
 }
 
 function getUserProfileFromParent(user) {
@@ -828,9 +924,16 @@ function planReservesDays(plan) {
   return !['cancelled', 'canceled', 'rejected', 'declined'].includes(norm(plan.status));
 }
 
-function findPlanConflicts(plans, from, to, excludedPlanId = '') {
+function sameVacationEmployee(first, second) {
+  const aliases = reportEmployeeInfo(first).aliases;
+  return reportEmployeeInfo(second).aliases.some(alias => aliases.includes(alias));
+}
+
+function findPlanConflicts(plans, from, to, subject, excludedPlanId = '') {
+  const profession = resolveVacationProfession(subject);
   return plans.flatMap(plan => {
     if (String(plan.id) === String(excludedPlanId) || !planReservesDays(plan)) return [];
+    if (!sameVacationEmployee(subject, plan) && (!profession || resolveVacationProfession(plan) !== profession)) return [];
     const range = planDateRange(plan);
     // Inclusive boundaries: the last day of an existing leave is still reserved.
     if (!range || range.from > to || range.to < from) return [];
@@ -849,7 +952,20 @@ async function readPlansForValidation() {
     // Always check all years and all employees against the server, not the visible table/cache.
     // This validates submissions in this page. A server-enforced atomic reservation
     // is needed to guarantee exclusivity between simultaneous writers on different devices.
-    const snapshot = await getDocsFromServer(collection(db, 'vacations'));
+    const [plansResult, professionsResult] = await Promise.allSettled([
+      getDocsFromServer(collection(db, 'vacations')),
+      getDocsFromServer(collection(db, 'employees'))
+    ]);
+    if (plansResult.status === 'rejected') throw plansResult.reason;
+    const snapshot = plansResult.value;
+    if (professionsResult.status === 'fulfilled') {
+      professionDirectoryRecords = professionsResult.value.docs.map(item => ({ ...item.data(), id: item.id }));
+      checkProfessionReportFreshness();
+    } else {
+      // Restricted accounts can still use explicit profession fields in saved plans
+      // and their existing employee/profile data. Unknown professions are surfaced.
+      logFirebaseError('Vacation profession directory read failed; using available profession records', professionsResult.reason);
+    }
     return snapshot.docs.map(item => ({ ...item.data(), id: item.id }));
   } catch (error) {
     const failure = new Error('Vacation conflict check could not read server records');
@@ -859,23 +975,37 @@ async function readPlansForValidation() {
   }
 }
 
-function rejectPlanConflicts(plans, from, to, excludedPlanId = '') {
-  const conflicts = findPlanConflicts(plans, from, to, excludedPlanId);
+function rejectPlanConflicts(plans, from, to, subject, excludedPlanId = '') {
+  const profession = resolveVacationProfession(subject);
+  if (!profession) {
+    showPlanFeedback('تعذر تحديد مهنة الموظف. حدد المسمى الوظيفي في إدارة الموظفين ثم أعد تقديم الإجازة.');
+    return true;
+  }
+  const unclassified = plans.filter(plan => {
+    if (String(plan.id) === String(excludedPlanId) || !planReservesDays(plan) || sameVacationEmployee(subject, plan)) return false;
+    const range = planDateRange(plan);
+    return range && range.from <= to && range.to >= from && !resolveVacationProfession(plan);
+  });
+  if (unclassified.length) {
+    showPlanFeedback(`تعذر إكمال فحص التعارض حسب المهنة لأن المسمى غير محدد للموظفين التاليين:\n${unclassified.map(plan => reportEmployeeInfo(plan).name).join('\n')}\nيرجى تحديث المهنة في إدارة الموظفين ثم إعادة المحاولة.`);
+    return true;
+  }
+  const conflicts = findPlanConflicts(plans, from, to, subject, excludedPlanId);
   if (!conflicts.length) return false;
   const details = conflicts.map(conflict => {
     const plan = conflict.plan;
     const employee = findEmployeeForPlan(plan);
     const name = firstValue(plan.name, employee?.name, plan.empId, plan.employeeId, 'موظف غير مسجل اسمه');
     const overlap = conflict.from === conflict.to ? conflict.from : `${conflict.from} إلى ${conflict.to}`;
-    return `• ${name} — ${statusLabel(plan.status)}\nالأيام المتعارضة: ${overlap}\nإجازته المسجلة: ${conflict.reservedFrom} إلى ${conflict.reservedTo}`;
+    return `• ${name} — ${professionLabel(resolveVacationProfession(plan) || profession)} — ${statusLabel(plan.status)}\nالأيام المتعارضة: ${overlap}\nإجازته المسجلة: ${conflict.reservedFrom} إلى ${conflict.reservedTo}`;
   }).join('\n\n');
-  showPlanFeedback(`لم تُحفظ الإجازة بسبب تعارض مع إجازة مسجلة مسبقًا:\n\n${details}\n\nاختر فترة أخرى أو راجع المشرف.`);
+  showPlanFeedback(`لم تُحفظ الإجازة بسبب تعارض داخل المهنة نفسها (${professionLabel(profession)}) أو تكرار إجازة الموظف:\n\n${details}\n\nاختر فترة أخرى أو راجع المشرف.`);
   return true;
 }
 
 function reportIdentityAliases(record) {
   return [
-    ...[record.employeeDocId, record.fireId, record.empId, record.empNum, record.employeeId, record.technicianId, record.uid]
+    ...[record.employeeDocId, record.fireId, record.empId, record.empNum, record.employeeId, record.technicianId, record.uid, record.authUid, record.loginUid]
       .map(norm).filter(Boolean).map(value => `id:${value}`),
     ...(record.email ? [`email:${norm(record.email)}`] : [])
   ];
@@ -911,10 +1041,11 @@ function dayIndexKey(index) {
 
 function buildLeaveConflictReport(plans, year = 'all') {
   const activePlans = plans.filter(planReservesDays);
-  const entries = activePlans.flatMap(plan => {
+  const datedEntries = activePlans.flatMap(plan => {
     const range = planDateRange(plan);
-    return range ? [{ plan, range, person: reportEmployeeInfo(plan) }] : [];
+    return range ? [{ plan, range, person: reportEmployeeInfo(plan), profession: resolveVacationProfession(plan) }] : [];
   });
+  const entries = datedEntries.filter(entry => entry.profession);
   // Join different legacy identifiers belonging to the same employee. Names alone
   // never merge two records which already have different employee identifiers.
   const parent = entries.map((_, i) => i);
@@ -950,6 +1081,7 @@ function buildLeaveConflictReport(plans, year = 'all') {
   const points = [...events.keys()].sort((a, b) => a - b);
   const active = new Set();
   const spans = [];
+  const lastSpanByProfession = new Map();
   // Sweep exact day boundaries, avoiding false three-person groups in a chain
   // such as A+B on one date and B+C on another date.
   points.slice(0, -1).forEach((from, i) => {
@@ -957,14 +1089,26 @@ function buildLeaveConflictReport(plans, year = 'all') {
     event.remove.forEach(index => active.delete(index));
     event.add.forEach(index => active.add(index));
     const to = points[i + 1] - 1;
-    const people = [...new Set([...active].map(index => entries[index].personKey))].sort();
-    if (people.length < 2) return;
-    const signature = JSON.stringify(people);
-    const last = spans[spans.length - 1];
-    if (last && last.signature === signature && last.to + 1 === from) {
-      last.to = to;
-      active.forEach(index => last.entries.add(index));
-    } else spans.push({ from, to, signature, entries: new Set(active) });
+    const byProfession = new Map();
+    active.forEach(index => {
+      const profession = entries[index].profession;
+      if (!byProfession.has(profession)) byProfession.set(profession, new Set());
+      byProfession.get(profession).add(index);
+    });
+    byProfession.forEach((indices, profession) => {
+      const people = [...new Set([...indices].map(index => entries[index].personKey))].sort();
+      if (people.length < 2) return;
+      const signature = JSON.stringify(people);
+      const last = lastSpanByProfession.get(profession);
+      if (last && last.signature === signature && last.to + 1 === from) {
+        last.to = to;
+        indices.forEach(index => last.entries.add(index));
+      } else {
+        const span = { from, to, signature, profession, entries: new Set(indices) };
+        spans.push(span);
+        lastSpanByProfession.set(profession, span);
+      }
+    });
   });
   const groups = spans.map(span => {
     const people = new Map();
@@ -978,18 +1122,19 @@ function buildLeaveConflictReport(plans, year = 'all') {
     const from = dayIndexKey(span.from);
     const to = dayIndexKey(span.to);
     return {
-      key: JSON.stringify([from, to, [...people.keys()].sort()]), from, to,
+      key: JSON.stringify([span.profession, from, to, [...people.keys()].sort()]), from, to, profession: span.profession,
       days: span.to - span.from + 1,
       people: [...people.values()].map(person => ({ ...person, emails: [...person.emails], plans: person.plans.sort(byDate) }))
         .sort((a, b) => a.name.localeCompare(b.name, 'ar') || a.key.localeCompare(b.key))
     };
-  });
-  return { groups, invalidCount: activePlans.length - entries.length };
+  }).sort((a, b) => a.from.localeCompare(b.from) || a.profession.localeCompare(b.profession) || a.to.localeCompare(b.to));
+  return { groups, invalidCount: activePlans.length - datedEntries.length, unknownProfessionCount: datedEntries.length - entries.length };
 }
 
 function conflictPlansSignature(plans) {
   return JSON.stringify(plans.map(plan => [plan.id, plan.from, plan.to, plan.start, plan.end, plan.status, plan.name, plan.email,
-    plan.empId, plan.empNum, plan.employeeId, plan.employeeDocId, plan.fireId, plan.technicianId, plan.uid])
+    plan.empId, plan.empNum, plan.employeeId, plan.employeeDocId, plan.fireId, plan.technicianId, plan.uid, plan.authUid, plan.loginUid,
+    plan.jobTitle, plan.jobTitleAr, plan.title, plan.position, plan.designation, plan.role, plan.userRole, plan.accessLevel, plan.professionGroup])
     .sort((a, b) => String(a[0]).localeCompare(String(b[0]))));
 }
 
@@ -1025,7 +1170,7 @@ function syncConflictYearFilter() {
 function invalidateConflictReport() {
   if (!conflictReportLoaded || conflictReportStale) return;
   conflictReportStale = true;
-  showConflictReportFeedback('تغيرت خطة الإجازات بعد إعداد التقرير. اضغط «جمع التعارضات» لتحديث الفترات والمسودة قبل استخدامها.');
+  showConflictReportFeedback('تغيرت خطة الإجازات أو مهن الموظفين بعد إعداد التقرير. اضغط «جمع التعارضات» لتحديث الفترات والمسودة قبل استخدامها.');
   syncConflictControls();
 }
 
@@ -1045,13 +1190,15 @@ function renderLeaveConflictReport() {
   $('conflictReportSummary').textContent = `${report.groups.length} فترات متعارضة • ${peopleCount} موظفين`;
   $('conflictReportBody').innerHTML = report.groups.length ? report.groups.map(group => `
     <tr>
-      <td><input type="checkbox" data-conflict-key="${escapeHtml(group.key)}" checked aria-label="تحديد الفترة من ${group.from} إلى ${group.to}" /></td>
+      <td><input type="checkbox" data-conflict-key="${escapeHtml(group.key)}" checked aria-label="${escapeHtml(`تحديد تعارضات ${professionLabel(group.profession)} من ${group.from} إلى ${group.to}`)}" /></td>
+      <td>${escapeHtml(professionLabel(group.profession))}</td>
       <td>${escapeHtml(group.from)}<br>${escapeHtml(group.to)}<small>${group.days} أيام</small></td>
       <td><ul class="person-list">${group.people.map(person => `<li><strong>${escapeHtml(person.name)}</strong>${person.plans.map(plan => `<small>${escapeHtml(plan.from)} إلى ${escapeHtml(plan.to)} — ${escapeHtml(statusLabel(plan.status))}</small>`).join('')}</li>`).join('')}</ul></td>
       <td>${group.people.length}</td>
-    </tr>`).join('') : '<tr><td colspan="4" class="empty">لا توجد فترات متعارضة بين موظفين مختلفين في النطاق المحدد.</td></tr>';
-  const warning = report.invalidCount ? `\nتعذر فحص ${report.invalidCount} إجازات لعدم اكتمال أو صحة تواريخها. راجع هذه السجلات.` : '';
-  showConflictReportFeedback((report.groups.length ? 'تم جمع التعارضات. حدد الفترات المطلوبة ثم اضغط «إعداد مسودة البريد».' : 'لا توجد تعارضات بين إجازات موظفين مختلفين في النطاق المحدد.') + warning, report.invalidCount ? 'error' : 'success');
+    </tr>`).join('') : '<tr><td colspan="5" class="empty">لا توجد فترات متعارضة بين موظفين من المهنة نفسها في النطاق المحدد.</td></tr>';
+  const warning = (report.invalidCount ? `\nتعذر فحص ${report.invalidCount} إجازات لعدم اكتمال أو صحة تواريخها. راجع هذه السجلات.` : '') +
+    (report.unknownProfessionCount ? `\nتعذر تصنيف ${report.unknownProfessionCount} إجازات لأن مهنة الموظف غير محددة. راجع المسمى الوظيفي في إدارة الموظفين.` : '');
+  showConflictReportFeedback((report.groups.length ? 'تم جمع التعارضات داخل كل مهنة على حدة. حدد الفترات المطلوبة ثم اضغط «إعداد مسودة البريد».' : 'لا توجد تعارضات بين إجازات موظفين من المهنة نفسها في السجلات التي أمكن تصنيفها.') + warning, report.invalidCount || report.unknownProfessionCount ? 'error' : 'success');
   syncConflictControls();
 }
 
@@ -1066,9 +1213,9 @@ window.gatherLeaveConflicts = async () => {
   try {
     const user = await waitForSignedInUser();
     if (user.uid !== currentUser?.uid) throw new Error('The signed-in user changed');
-    const snapshot = await getDocsFromServer(collection(db, 'vacations'));
-    conflictReportPlans = snapshot.docs.map(item => ({ ...item.data(), id: item.id }));
+    conflictReportPlans = await readPlansForValidation();
     conflictReportSignature = conflictPlansSignature(conflictReportPlans);
+    conflictReportProfessionSignature = professionSourcesSignature();
     conflictReportLoaded = true;
     conflictReportStale = false;
     syncConflictYearFilter();
@@ -1121,16 +1268,16 @@ function composeConflictEmail(groups, language = 'ar') {
   const missingNames = people.filter(person => !person.emails.some(email => validRecipientEmail(norm(email)))).map(person => person.name);
   const statusText = plan => english ? (norm(plan.status) === 'approved' ? 'Approved' : 'Pending') : statusLabel(plan.status);
   const periods = groups.map((group, index) => {
-    const heading = english ? `${index + 1}. Overlap: ${group.from} to ${group.to} (${group.people.length} employees)`
-      : `${index + 1}. فترة التداخل: ${group.from} إلى ${group.to} (${group.people.length} موظفين)`;
+    const heading = english ? `${index + 1}. Profession: ${professionLabel(group.profession, 'en')} | Overlap: ${group.from} to ${group.to} (${group.people.length} employees)`
+      : `${index + 1}. المهنة: ${professionLabel(group.profession)} | فترة التداخل: ${group.from} إلى ${group.to} (${group.people.length} موظفين)`;
     const details = group.people.map(person => `- ${person.name}: ${person.plans.map(plan => `${plan.from} ${english ? 'to' : 'إلى'} ${plan.to} (${statusText(plan)})`).join(english ? '; ' : '؛ ')}`).join('\n');
     return `${heading}\n${details}`;
   }).join('\n\n');
   const sender = firstValue(currentProfile?.name, currentProfile?.fullName, currentUser?.displayName, currentUser?.email);
   const subject = english ? 'Overlapping Leave Plans - Action Required to Maintain IT Support Coverage' : 'تعارض الإجازات وتغطية الدعم — يرجى تعديل خطة الإجازات';
   const body = english
-    ? `Dear colleagues,\n\nA review of the vacation plan identified overlapping leave periods as follows:\n\n${periods}\n\nHaving multiple team members on leave at the same time may reduce IT support coverage, delay responses and affect service continuity.\n\nPlease coordinate so that at least one colleague adjusts their leave dates for each overlapping period. Update the revised dates in the vacation plan and confirm once completed to maintain adequate support coverage.\n\nThank you for your cooperation.\n${sender}\nMMC IT Service Delivery`
-    : `الزملاء الأعزاء،\n\nعند مراجعة خطة الإجازات، تبين وجود تداخل في المواعيد التالية:\n\n${periods}\n\nقد يؤدي غياب أكثر من موظف في الفترة نفسها إلى نقص تغطية الدعم الفني، والتأخر في الاستجابة للطلبات، والتأثير على استمرارية الخدمة.\n\nنرجو التنسيق فيما بينكم لتعديل موعد إجازة أحد الزملاء على الأقل لكل فترة متعارضة، ثم تحديث الموعد في خطة الإجازات وإبلاغنا بعد التعديل، لضمان توفر التغطية المناسبة للدعم.\n\nشكرًا لتعاونكم.\n${sender}\nMMC IT Service Delivery`;
+    ? `Dear colleagues,\n\nA review of the vacation plan identified overlapping leave periods within the same profession as follows:\n\n${periods}\n\nHaving multiple team members from the same profession on leave at the same time may reduce IT support coverage, delay responses and affect service continuity.\n\nPlease coordinate so that at least one colleague adjusts their leave dates for each overlapping period within their profession. Update the revised dates in the vacation plan and confirm once completed to maintain adequate support coverage.\n\nThank you for your cooperation.\n${sender}\nMMC IT Service Delivery`
+    : `الزملاء الأعزاء،\n\nعند مراجعة خطة الإجازات، تبين وجود تداخل داخل المهنة نفسها في المواعيد التالية:\n\n${periods}\n\nقد يؤدي غياب أكثر من موظف من المهنة نفسها في الفترة نفسها إلى نقص تغطية الدعم الفني، والتأخر في الاستجابة للطلبات، والتأثير على استمرارية الخدمة.\n\nنرجو التنسيق فيما بينكم لتعديل موعد إجازة أحد الزملاء على الأقل لكل فترة متعارضة داخل المهنة نفسها، ثم تحديث الموعد في خطة الإجازات وإبلاغنا بعد التعديل، لضمان توفر التغطية المناسبة للدعم.\n\nشكرًا لتعاونكم.\n${sender}\nMMC IT Service Delivery`;
   return { subject, body, recipients, missingNames };
 }
 
@@ -1444,7 +1591,9 @@ window.addVacationPlan = async () => {
       return;
     }
     const latestPlans = await readPlansForValidation();
-    if (rejectPlanConflicts(latestPlans, from, to)) return;
+    const subject = { ...emp, employeeDocId: emp.id };
+    if (rejectPlanConflicts(latestPlans, from, to, subject)) return;
+    const profession = resolveVacationProfession(subject);
 
     await addDoc(collection(db, 'vacations'), {
       empId: emp.empNum || emp.employeeId || emp.id,
@@ -1455,6 +1604,8 @@ window.addVacationPlan = async () => {
       name: emp.name || '',
       dept: emp.dept || '',
       role: emp.jobTitle || emp.role || 'Employee',
+      jobTitle: profession.startsWith('other:') ? profession.slice(6) : profession,
+      professionGroup: profession,
       from,
       to,
       status: 'pending',
@@ -1520,6 +1671,7 @@ async function bindSnapshots() {
   const bindEmployeeCollection = (collectionName, targetSetter, errorLabel) => {
     onSnapshot(collection(db, collectionName), snap => {
       const records = snap.docs.map(item => ({ id: item.id, source: collectionName, ...item.data() }));
+      if (collectionName === 'employees') professionDirectoryRecords = records;
       targetSetter(records);
       refreshEmployeeSources();
     }, error => {
