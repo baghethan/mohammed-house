@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Vacation Plan v1.1.0 - Year Archive - Almajdouie Motors</title>
+  <title>Vacation Plan v1.3.0 - Leave Conflict Check - Almajdouie Motors</title>
   <style>
     :root{
       --primary:#0d2149;
@@ -69,6 +69,9 @@
     .form-box{display:grid;grid-template-columns:2fr 1fr 1fr auto;gap:12px;align-items:end}
     .form-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
     .edit-note{margin-top:12px;padding:10px 12px;border-radius:12px;background:#eff6ff;color:var(--primary);font-size:12px;font-weight:900;border:1px solid #dbeafe}
+    .booking-hint{margin-top:12px;color:var(--muted);font-size:12px;line-height:1.7}
+    .plan-feedback{margin-top:12px;padding:14px;border-radius:12px;border:1px solid #fecaca;background:#fef2f2;color:#991b1b;font-size:13px;font-weight:700;line-height:1.8;white-space:pre-line;overflow-wrap:anywhere}
+    .plan-feedback[data-kind="success"]{border-color:#bbf7d0;background:#f0fdf4;color:#166534}
     label{display:block;color:var(--primary);font-size:12px;font-weight:900;margin-bottom:7px}
     input,select{
       width:100%;
@@ -95,6 +98,7 @@
     .btn2{background:linear-gradient(135deg,var(--primary),var(--primary2));color:#fff}
     .danger-btn{background:var(--danger);color:#fff}
     .btn:hover,.btn2:hover,.danger-btn:hover{transform:translateY(-1px)}
+    button:disabled{opacity:.6;cursor:wait;transform:none!important}
     .list-head{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:16px}
     .count-pill{background:#f8fafc;color:var(--primary);border:1px solid #e2e8f0;border-radius:999px;padding:8px 12px;font-size:12px;font-weight:900}
     .year-tools{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
@@ -172,7 +176,7 @@
         <div>
           <h2 class="title">خطة الإجازات</h2>
           <p class="subtitle">Vacation Plan - Almajdouie Motors</p>
-          <span class="version-badge">Version 1.2.0 • Manager Search</span>
+          <span class="version-badge">Version 1.3.0 • Leave Conflict Check</span>
         </div>
       </div>
       <button class="btn" id="refreshBtn" type="button">تحديث</button>
@@ -205,6 +209,8 @@
         </div>
       </div>
       <div class="edit-note hidden" id="editNote"></div>
+      <p class="booking-hint">يُفحص تداخل الأيام عند الحفظ. الإجازة المعلقة أو المعتمدة تحجز الفترة، ويظهر اسم صاحبها عند التعارض. الإجازة الملغاة لا تحجز الأيام.</p>
+      <div class="plan-feedback hidden" id="planFeedback" role="alert" tabindex="-1"></div>
     </div>
 
     <div class="card" id="planListCard">
@@ -250,6 +256,7 @@ import {
   updateDoc,
   getDoc,
   getDocs,
+  getDocsFromServer,
   query,
   where,
   limit
@@ -263,6 +270,7 @@ let currentUser = null;
 let currentProfile = null;
 let canManagePlans = false;
 let editingPlanId = null;
+let planActionPending = false;
 let selectedPlanYear = new Date().getFullYear();
 const $ = id => document.getElementById(id);
 
@@ -592,7 +600,7 @@ function planMatchesManagerSearch(plan, searchTerm) {
 
 function applyRoleUi() {
   $('planListCard').classList.remove('hidden');
-  $('pEmp').disabled = !canManagePlans || Boolean(editingPlanId);
+  $('pEmp').disabled = planActionPending || !canManagePlans || Boolean(editingPlanId);
   $('managerEmployeeSearchBox')?.classList.toggle('hidden', !canManagePlans || Boolean(editingPlanId));
   $('planListSearch')?.classList.toggle('hidden', !canManagePlans);
 }
@@ -684,7 +692,120 @@ function resetPlanForm() {
   renderEmployees();
 }
 
+function clearPlanFeedback() {
+  $('planFeedback').classList.add('hidden');
+  $('planFeedback').textContent = '';
+}
+
+function showPlanFeedback(message, kind = 'error') {
+  const feedback = $('planFeedback');
+  // Use textContent: employee names are stored data, never HTML.
+  feedback.textContent = message;
+  feedback.setAttribute('data-kind', kind);
+  feedback.classList.remove('hidden');
+  feedback.focus({ preventScroll: true });
+  feedback.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+
+function setPlanActionPending(pending) {
+  planActionPending = pending;
+  ['pStart', 'pEnd', 'btnAddPlan', 'btnCancelEdit', 'employeeSearch'].forEach(id => {
+    $(id).disabled = pending;
+  });
+  $('btnAddPlan').textContent = pending ? 'جارٍ التحقق والحفظ...' : editingPlanId ? 'حفظ التعديل' : 'إضافة الخطة';
+  applyRoleUi();
+  renderPlanList();
+}
+
+async function performPlanAction(action, errorLabel) {
+  if (planActionPending) return;
+  clearPlanFeedback();
+  setPlanActionPending(true);
+  try {
+    const signedInUser = await waitForSignedInUser();
+    if (!currentUser || signedInUser.uid !== currentUser.uid) {
+      showPlanFeedback('تغيرت جلسة المستخدم. حدّث الصفحة وسجّل الدخول قبل المحاولة مرة أخرى.');
+      return;
+    }
+    await action();
+  } catch (error) {
+    showPlanFeedback(error.vacationMessage || 'لم تكتمل العملية في Firebase. تحقق من الاتصال والصلاحيات ثم حاول مرة أخرى.');
+    logFirebaseError(errorLabel, error);
+  } finally {
+    setPlanActionPending(false);
+  }
+}
+
+function planDayKey(value) {
+  const match = String(value || '').trim().match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:$|T)/);
+  if (!match) return '';
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const date = new Date(0);
+  date.setUTCFullYear(year, month - 1, day);
+  if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) return '';
+  return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
+function planDateRange(plan) {
+  const from = planDayKey(firstValue(plan.from, plan.start));
+  const to = planDayKey(firstValue(plan.to, plan.end, plan.from, plan.start));
+  return from && to && from <= to ? { from, to } : null;
+}
+
+function planReservesDays(plan) {
+  return !['cancelled', 'canceled', 'rejected', 'declined'].includes(norm(plan.status));
+}
+
+function findPlanConflicts(plans, from, to, excludedPlanId = '') {
+  return plans.flatMap(plan => {
+    if (String(plan.id) === String(excludedPlanId) || !planReservesDays(plan)) return [];
+    const range = planDateRange(plan);
+    // Inclusive boundaries: the last day of an existing leave is still reserved.
+    if (!range || range.from > to || range.to < from) return [];
+    return [{
+      plan,
+      from: range.from > from ? range.from : from,
+      to: range.to < to ? range.to : to,
+      reservedFrom: range.from,
+      reservedTo: range.to
+    }];
+  }).sort((a, b) => a.from.localeCompare(b.from) || byDate(a.plan, b.plan));
+}
+
+async function readPlansForValidation() {
+  try {
+    // Always check all years and all employees against the server, not the visible table/cache.
+    // This validates submissions in this page. A server-enforced atomic reservation
+    // is needed to guarantee exclusivity between simultaneous writers on different devices.
+    const snapshot = await getDocsFromServer(collection(db, 'vacations'));
+    return snapshot.docs.map(item => ({ ...item.data(), id: item.id }));
+  } catch (error) {
+    const failure = new Error('Vacation conflict check could not read server records');
+    failure.vacationMessage = 'تعذر التحقق من إجازات الموظفين في Firebase. لم تُحفظ العملية. تحقق من الاتصال والصلاحيات ثم حاول مرة أخرى.';
+    failure.cause = error;
+    throw failure;
+  }
+}
+
+function rejectPlanConflicts(plans, from, to, excludedPlanId = '') {
+  const conflicts = findPlanConflicts(plans, from, to, excludedPlanId);
+  if (!conflicts.length) return false;
+  const details = conflicts.map(conflict => {
+    const plan = conflict.plan;
+    const employee = findEmployeeForPlan(plan);
+    const name = firstValue(plan.name, employee?.name, plan.empId, plan.employeeId, 'موظف غير مسجل اسمه');
+    const overlap = conflict.from === conflict.to ? conflict.from : `${conflict.from} إلى ${conflict.to}`;
+    return `• ${name} — ${statusLabel(plan.status)}\nالأيام المتعارضة: ${overlap}\nإجازته المسجلة: ${conflict.reservedFrom} إلى ${conflict.reservedTo}`;
+  }).join('\n\n');
+  showPlanFeedback(`لم تُحفظ الإجازة بسبب تعارض مع إجازة مسجلة مسبقًا:\n\n${details}\n\nاختر فترة أخرى أو راجع المشرف.`);
+  return true;
+}
+
 window.startEditPlan = id => {
+  if (planActionPending) return;
+  clearPlanFeedback();
   const plan = planList.find(item => item.id === id);
   if (!plan || !canEditPlan(plan)) {
     alert('لا تملك صلاحية تعديل هذه الخطة');
@@ -702,7 +823,11 @@ window.startEditPlan = id => {
   window.scrollTo({ top: 0, behavior: 'smooth' });
 };
 
-window.cancelEditPlan = () => resetPlanForm();
+window.cancelEditPlan = () => {
+  if (planActionPending) return;
+  clearPlanFeedback();
+  resetPlanForm();
+};
 
 function parsePlanDate(value) {
   const match = String(value || '').match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
@@ -796,15 +921,16 @@ function renderPlanList() {
 
   $('planningBody').innerHTML = sortedPlans.map(plan => {
     const status = String(plan.status || 'pending');
+    const busyAttribute = planActionPending ? ' disabled' : '';
     const decisionButtons = canManagePlans && status === 'pending'
-      ? `<button class="btn2" type="button" onclick="window.setPlanStatus('${plan.id}', 'approved')">اعتماد</button>
-         <button class="btn" type="button" onclick="window.setPlanStatus('${plan.id}', 'cancelled')">إلغاء</button>`
+      ? `<button class="btn2" type="button"${busyAttribute} onclick="window.setPlanStatus('${plan.id}', 'approved')">اعتماد</button>
+         <button class="btn" type="button"${busyAttribute} onclick="window.setPlanStatus('${plan.id}', 'cancelled')">إلغاء</button>`
       : '';
     const editButton = canEditPlan(plan)
-      ? `<button class="btn" type="button" onclick="window.startEditPlan('${plan.id}')">تعديل الموعد</button>`
+      ? `<button class="btn" type="button"${busyAttribute} onclick="window.startEditPlan('${plan.id}')">تعديل الموعد</button>`
       : '';
     const deleteButton = canManagePlans
-      ? `<button class="danger-btn" type="button" onclick="window.deletePlan('${plan.id}')">حذف</button>`
+      ? `<button class="danger-btn" type="button"${busyAttribute} onclick="window.deletePlan('${plan.id}')">حذف</button>`
       : (!editButton ? '<span class="count-pill">للعرض فقط</span>' : '');
 
     const createdBy = plan.createdByName || plan.createdByEmail || '';
@@ -831,99 +957,123 @@ function renderPlanList() {
 }
 
 window.addVacationPlan = async () => {
+  if (planActionPending) return;
   const empId = $('pEmp').value;
-  const from = $('pStart').value;
-  const to = $('pEnd').value;
+  const from = planDayKey($('pStart').value);
+  const to = planDayKey($('pEnd').value);
+  const planIdToEdit = editingPlanId;
+  clearPlanFeedback();
 
   if (!empId || !from || !to) {
-    alert('يرجى اختيار الموظف وتحديد تاريخ البداية والنهاية');
+    showPlanFeedback('يرجى اختيار الموظف وتحديد تاريخ بداية ونهاية صحيحين');
     return;
   }
 
-  if (new Date(from) > new Date(to)) {
-    alert('تاريخ النهاية يجب أن يكون بعد تاريخ البداية');
+  if (from > to) {
+    showPlanFeedback('تاريخ النهاية يجب أن يكون في يوم البداية نفسه أو بعده');
     return;
   }
 
-  await waitForSignedInUser();
+  await performPlanAction(async () => {
+    const latestPlans = await readPlansForValidation();
 
-  if (editingPlanId) {
-    const plan = planList.find(item => item.id === editingPlanId);
-    if (!plan || !canEditPlan(plan)) {
-      alert('لا تملك صلاحية تعديل هذه الخطة');
+    if (planIdToEdit) {
+      const plan = latestPlans.find(item => item.id === planIdToEdit);
+      if (!plan || !canEditPlan(plan)) {
+        showPlanFeedback('لم يعد تعديل هذه الخطة متاحًا. ربما أُلغيت أو اعتمدت أو حُذفت. حدّث القائمة.');
+        return;
+      }
+      if (rejectPlanConflicts(latestPlans, from, to, planIdToEdit)) return;
+      await updateDoc(doc(db, 'vacations', planIdToEdit), {
+        from,
+        to,
+        updatedAt: new Date().toISOString(),
+        updatedByUid: currentUser?.uid || '',
+        updatedByEmail: currentUser?.email || currentProfile?.email || '',
+        updatedByName: firstValue(currentProfile?.name, currentProfile?.fullName, currentUser?.displayName, currentUser?.email),
+        editCount: Number(plan.editCount || 0) + 1
+      });
+
       resetPlanForm();
+      showPlanFeedback('تم حفظ تعديل الإجازة بعد التحقق من عدم تعارض الأيام.', 'success');
       return;
     }
 
-    await updateDoc(doc(db, 'vacations', editingPlanId), {
+    const emp = getVisibleEmployees().find(item => String(item.id) === String(empId));
+    if (!emp) {
+      showPlanFeedback(canManagePlans ? 'لم يتم العثور على الموظف المحدد' : 'لا يمكنك إضافة خطة إلا باسمك فقط');
+      return;
+    }
+    if (rejectPlanConflicts(latestPlans, from, to)) return;
+
+    await addDoc(collection(db, 'vacations'), {
+      empId: emp.empNum || emp.employeeId || emp.id,
+      employeeId: emp.employeeId || emp.empNum || emp.id,
+      employeeDocId: emp.id || '',
+      fireId: emp.fireId || emp.id || '',
+      email: emp.email || '',
+      name: emp.name || '',
+      dept: emp.dept || '',
+      role: emp.jobTitle || emp.role || 'Employee',
       from,
       to,
-      updatedAt: new Date().toISOString(),
-      updatedByUid: currentUser?.uid || '',
-      updatedByEmail: currentUser?.email || currentProfile?.email || '',
-      updatedByName: firstValue(currentProfile?.name, currentProfile?.fullName, currentUser?.displayName, currentUser?.email),
-      editCount: Number(plan.editCount || 0) + 1
+      status: 'pending',
+      createdByUid: currentUser?.uid || '',
+      createdByEmail: currentUser?.email || currentProfile?.email || '',
+      createdByName: firstValue(currentProfile?.name, currentProfile?.fullName, currentUser?.displayName, currentUser?.email),
+      createdAt: new Date().toISOString(),
+      updatedAt: '',
+      updatedByUid: '',
+      updatedByEmail: '',
+      updatedByName: '',
+      editCount: 0,
+      actionBy: '',
+      actionAt: ''
     });
 
     resetPlanForm();
-    return;
-  }
-
-  const emp = getVisibleEmployees().find(item => String(item.id) === String(empId));
-  if (!emp) {
-    alert(canManagePlans ? 'لم يتم العثور على الموظف المحدد' : 'لا يمكنك إضافة خطة إلا باسمك فقط');
-    return;
-  }
-
-  await addDoc(collection(db, 'vacations'), {
-    empId: emp.empNum || emp.employeeId || emp.id,
-    employeeId: emp.employeeId || emp.empNum || emp.id,
-    employeeDocId: emp.id || '',
-    fireId: emp.fireId || emp.id || '',
-    email: emp.email || '',
-    name: emp.name || '',
-    dept: emp.dept || '',
-    role: emp.jobTitle || emp.role || 'Employee',
-    from,
-    to,
-    status: 'pending',
-    createdByUid: currentUser?.uid || '',
-    createdByEmail: currentUser?.email || currentProfile?.email || '',
-    createdByName: firstValue(currentProfile?.name, currentProfile?.fullName, currentUser?.displayName, currentUser?.email),
-    createdAt: new Date().toISOString(),
-    updatedAt: '',
-    updatedByUid: '',
-    updatedByEmail: '',
-    updatedByName: '',
-    editCount: 0,
-    actionBy: '',
-    actionAt: ''
-  });
-
-  resetPlanForm();
+    showPlanFeedback('تمت إضافة الإجازة بعد التحقق من عدم تعارض الأيام.', 'success');
+  }, planIdToEdit ? 'Update vacation plan failed' : 'Add vacation plan failed');
 };
 
 window.setPlanStatus = async (id, status) => {
+  if (planActionPending) return;
   if (!canManagePlans) {
     alert('هذه العملية مخصصة للمشرف فقط');
     return;
   }
-  await waitForSignedInUser();
-  await updateDoc(doc(db, 'vacations', id), {
-    status,
-    actionAt: new Date().toISOString(),
-    actionBy: firstValue(currentProfile?.name, currentProfile?.fullName, currentUser?.displayName, currentUser?.email)
-  });
+  if (!['approved', 'cancelled'].includes(status)) return;
+  await performPlanAction(async () => {
+    if (status === 'approved') {
+      const latestPlans = await readPlansForValidation();
+      const plan = latestPlans.find(item => item.id === id);
+      const range = plan && planDateRange(plan);
+      if (!plan || !range || !planReservesDays(plan)) {
+        showPlanFeedback('لا يمكن اعتماد هذه الخطة. تحقق من وجودها وحالتها وصحة تواريخها.');
+        return;
+      }
+      if (rejectPlanConflicts(latestPlans, range.from, range.to, id)) return;
+    }
+    await updateDoc(doc(db, 'vacations', id), {
+      status,
+      actionAt: new Date().toISOString(),
+      actionBy: firstValue(currentProfile?.name, currentProfile?.fullName, currentUser?.displayName, currentUser?.email)
+    });
+    showPlanFeedback(status === 'approved' ? 'تم اعتماد الإجازة.' : 'تم إلغاء الإجازة وأصبحت أيامها متاحة للطلبات الجديدة.', 'success');
+  }, 'Update vacation plan status failed');
 };
 
 window.deletePlan = async id => {
+  if (planActionPending) return;
   if (!canManagePlans) {
     alert('هذه العملية مخصصة للمشرف فقط');
     return;
   }
   if (!confirm('هل تريد حذف خطة الإجازة؟')) return;
-  await waitForSignedInUser();
-  await deleteDoc(doc(db, 'vacations', id));
+  await performPlanAction(async () => {
+    await deleteDoc(doc(db, 'vacations', id));
+    showPlanFeedback('تم حذف خطة الإجازة.', 'success');
+  }, 'Delete vacation plan failed');
 };
 
 async function bindSnapshots() {
@@ -962,7 +1112,7 @@ async function bindSnapshots() {
   }
 
   onSnapshot(collection(db, 'vacations'), snap => {
-    planList = snap.docs.map(item => ({ id: item.id, ...item.data() }));
+    planList = snap.docs.map(item => ({ ...item.data(), id: item.id }));
     renderPlanList();
     if (editingPlanId && !planList.some(item => item.id === editingPlanId)) resetPlanForm();
   }, error => logFirebaseError('Vacation plan list listener failed', error));
@@ -973,6 +1123,8 @@ $('btnAddPlan').addEventListener('click', () => {
 });
 
 $('btnCancelEdit').addEventListener('click', () => window.cancelEditPlan());
+
+['pEmp', 'pStart', 'pEnd'].forEach(id => $(id).addEventListener('change', clearPlanFeedback));
 
 $('employeeSearch').addEventListener('input', () => {
   if (!canManagePlans || editingPlanId) return;
