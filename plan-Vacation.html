@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Vacation Plan v1.3.1 - New Leave Conflict Check - Almajdouie Motors</title>
+  <title>Vacation Plan v1.4.0 - Conflict Summary and Email - Almajdouie Motors</title>
   <style>
     :root{
       --primary:#0d2149;
@@ -157,11 +157,24 @@
     .activity-time{display:block;font-size:12px;color:var(--text);font-weight:800}
     .activity-user{display:block;font-size:10px;color:var(--muted);margin-top:2px;max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
     .empty{padding:26px;color:var(--muted);font-weight:800;text-align:center;background:#fff}
+    .conflict-tools{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+    .conflict-table{min-width:700px;margin-top:14px}
+    .conflict-table .person-list{margin:0;padding:0;list-style:none;text-align:start;line-height:1.7}
+    .conflict-table .person-list li+li{margin-top:10px;padding-top:8px;border-top:1px solid #eef2f7}
+    .conflict-table small{display:block;color:var(--muted);font-size:11px}
+    .check-label{display:inline-flex;gap:8px;align-items:center;margin:0;font-weight:800}
+    .check-label input,.conflict-table input[type="checkbox"]{width:18px;min-height:18px;height:18px;accent-color:var(--primary2)}
+    .mail-draft{margin-top:18px;padding-top:18px;border-top:1px solid #e2e8f0}
+    .mail-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:14px 0}
+    .mail-grid .wide{grid-column:1/-1}
+    textarea{width:100%;min-height:300px;padding:14px;border:1px solid #d8dee8;border-radius:12px;font:inherit;font-size:13px;line-height:1.8;resize:vertical;background:#fff;color:var(--text)}
+    .mail-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
     .hidden{display:none!important}
     @media (max-width:850px){
       body{padding:12px}
       .glass{padding:18px;border-radius:18px}
       .form-box{grid-template-columns:1fr}
+      .mail-grid{grid-template-columns:1fr}
       .header{align-items:flex-start}
       .brand{align-items:flex-start}
     }
@@ -176,7 +189,7 @@
         <div>
           <h2 class="title">خطة الإجازات</h2>
           <p class="subtitle">Vacation Plan - Almajdouie Motors</p>
-          <span class="version-badge">Version 1.3.1 • New Leave Conflict Check</span>
+          <span class="version-badge">Version 1.4.0 • Conflict Summary &amp; Email</span>
         </div>
       </div>
       <button class="btn" id="refreshBtn" type="button">تحديث</button>
@@ -211,6 +224,52 @@
       <div class="edit-note hidden" id="editNote"></div>
       <p class="booking-hint">يُمنع التعارض عند إضافة إجازة جديدة فقط، ويظهر اسم صاحب الإجازة المعلقة أو المعتمدة والفترة المتعارضة. الإجازات السابقة تبقى محفوظة ويمكن تعديلها واعتمادها حسب الصلاحيات. الإجازة الملغاة لا تحجز الأيام.</p>
       <div class="plan-feedback hidden" id="planFeedback" role="alert" tabindex="-1"></div>
+    </div>
+
+    <div class="card hidden" id="conflictReportCard">
+      <div class="list-head">
+        <h3 style="color:var(--primary);font-size:20px">تعارضات الإجازات والبريد</h3>
+        <div class="conflict-tools">
+          <select id="conflictYearFilter" class="year-select" aria-label="سنة تقرير التعارضات"><option value="all">كل السنوات</option></select>
+          <button class="btn2" type="button" id="btnGatherConflicts">جمع التعارضات</button>
+        </div>
+      </div>
+      <p class="booking-hint">يجمع فترات غياب موظفين مختلفين في الأيام نفسها من الإجازات المسجلة، بما فيها القديمة. اختر الفترات المطلوبة لإعداد بريد يطلب التنسيق وتعديل المواعيد لضمان تغطية الدعم.</p>
+      <div class="plan-feedback hidden" id="conflictReportFeedback" role="status" aria-live="polite"></div>
+      <div id="conflictResults" class="hidden">
+        <div class="list-head" style="margin-top:16px">
+          <span class="count-pill" id="conflictReportSummary"></span>
+          <div class="conflict-tools">
+            <label class="check-label"><input type="checkbox" id="conflictSelectAll" />تحديد الكل</label>
+            <button class="btn2" type="button" id="btnPrepareConflictEmail" disabled>إعداد مسودة البريد</button>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="conflict-table">
+            <thead><tr><th>تحديد</th><th>فترة التداخل</th><th>الموظفون وإجازاتهم المسجلة</th><th>عدد الموظفين</th></tr></thead>
+            <tbody id="conflictReportBody"></tbody>
+          </table>
+        </div>
+      </div>
+      <div class="mail-draft hidden" id="conflictEmailDraft">
+        <div class="list-head">
+          <h3 style="color:var(--primary)">مسودة بريد قابلة للتعديل</h3>
+          <div><label for="conflictMailLanguage">لغة البريد</label><select id="conflictMailLanguage" class="year-select"><option value="ar">العربية</option><option value="en">English</option></select></div>
+        </div>
+        <p class="booking-hint">راجع المستلمين والنص، ثم افتح المسودة في برنامج البريد لإرسالها. للتقارير الطويلة يمكنك تنزيل مسودة ‎.eml أو نسخ النص.</p>
+        <div class="mail-grid">
+          <div><label for="conflictMailTo">إلى / To — افصل العناوين بفاصلة</label><input id="conflictMailTo" type="text" dir="ltr" autocomplete="off" /></div>
+          <div><label for="conflictMailCc">نسخة / Cc — اختياري</label><input id="conflictMailCc" type="text" dir="ltr" autocomplete="off" /></div>
+          <div class="wide"><label for="conflictMailSubject">الموضوع / Subject</label><input id="conflictMailSubject" type="text" dir="auto" /></div>
+          <div class="wide"><label for="conflictMailBody">نص البريد / Message</label><textarea id="conflictMailBody" dir="auto" spellcheck="true"></textarea></div>
+        </div>
+        <p class="booking-hint" id="conflictRecipientNote"></p>
+        <div class="mail-actions">
+          <button class="btn2" type="button" id="btnOpenConflictMail">فتح برنامج البريد</button>
+          <button class="btn" type="button" id="btnCopyConflictMail">نسخ نص البريد</button>
+          <button class="btn" type="button" id="btnDownloadConflictMail">تنزيل مسودة ‎.eml</button>
+        </div>
+      </div>
     </div>
 
     <div class="card" id="planListCard">
@@ -273,6 +332,14 @@ let canManagePlans = false;
 let editingPlanId = null;
 let planActionPending = false;
 let selectedPlanYear = new Date().getFullYear();
+let conflictReportPlans = [];
+let conflictReportGroups = [];
+let selectedConflictKeys = new Set();
+let conflictReportSignature = '';
+let conflictReportLoaded = false;
+let conflictReportStale = false;
+let conflictReportBusy = false;
+let conflictDraftReady = false;
 const $ = id => document.getElementById(id);
 
 function escapeHtml(value) {
@@ -601,9 +668,11 @@ function planMatchesManagerSearch(plan, searchTerm) {
 
 function applyRoleUi() {
   $('planListCard').classList.remove('hidden');
+  $('conflictReportCard').classList.toggle('hidden', !canManagePlans);
   $('pEmp').disabled = planActionPending || !canManagePlans || Boolean(editingPlanId);
   $('managerEmployeeSearchBox')?.classList.toggle('hidden', !canManagePlans || Boolean(editingPlanId));
   $('planListSearch')?.classList.toggle('hidden', !canManagePlans);
+  syncConflictControls();
 }
 
 function employeeOptionLabel(emp) {
@@ -804,6 +873,375 @@ function rejectPlanConflicts(plans, from, to, excludedPlanId = '') {
   return true;
 }
 
+function reportIdentityAliases(record) {
+  return [
+    ...[record.employeeDocId, record.fireId, record.empId, record.empNum, record.employeeId, record.technicianId, record.uid]
+      .map(norm).filter(Boolean).map(value => `id:${value}`),
+    ...(record.email ? [`email:${norm(record.email)}`] : [])
+  ];
+}
+
+function reportEmployeeInfo(plan) {
+  let aliases = reportIdentityAliases(plan);
+  const matches = employees.filter(emp => {
+    const candidateAliases = reportIdentityAliases({ ...emp, employeeDocId: emp.id });
+    return aliases.length ? candidateAliases.some(alias => aliases.includes(alias)) : norm(emp.name) && norm(emp.name) === norm(plan.name);
+  });
+  const employee = matches.length === 1 ? matches[0] : null;
+  if (employee) aliases = [...aliases, ...reportIdentityAliases({ ...employee, employeeDocId: employee.id })];
+  if (!aliases.length) aliases = [norm(plan.name) ? `name:${norm(plan.name)}` : `plan:${plan.id}`];
+  const email = [employee?.email, plan.email].map(value => String(value || '').trim()).find(validRecipientEmail) || '';
+  return {
+    aliases: [...new Set(aliases)],
+    name: String(firstValue(plan.name, employee?.name, plan.empId, plan.employeeId, 'موظف غير مسجل اسمه')),
+    email
+  };
+}
+
+function dayIndex(key) {
+  const [year, month, day] = key.split('-').map(Number);
+  const date = new Date(0);
+  date.setUTCFullYear(year, month - 1, day);
+  return Math.floor(date.getTime() / 86400000);
+}
+
+function dayIndexKey(index) {
+  return new Date(index * 86400000).toISOString().slice(0, 10);
+}
+
+function buildLeaveConflictReport(plans, year = 'all') {
+  const activePlans = plans.filter(planReservesDays);
+  const entries = activePlans.flatMap(plan => {
+    const range = planDateRange(plan);
+    return range ? [{ plan, range, person: reportEmployeeInfo(plan) }] : [];
+  });
+  // Join different legacy identifiers belonging to the same employee. Names alone
+  // never merge two records which already have different employee identifiers.
+  const parent = entries.map((_, i) => i);
+  const root = i => { while (parent[i] !== i) { parent[i] = parent[parent[i]]; i = parent[i]; } return i; };
+  const aliasOwner = new Map();
+  entries.forEach((entry, index) => entry.person.aliases.forEach(alias => {
+    if (aliasOwner.has(alias)) parent[root(index)] = root(aliasOwner.get(alias));
+    else aliasOwner.set(alias, index);
+  }));
+  const personKeys = new Map();
+  entries.forEach((entry, index) => {
+    const r = root(index);
+    const key = [...entry.person.aliases].sort()[0];
+    if (!personKeys.has(r) || key < personKeys.get(r)) personKeys.set(r, key);
+  });
+  entries.forEach((entry, index) => { entry.personKey = personKeys.get(root(index)); });
+
+  const yearNumber = Number(year);
+  const yearStart = year !== 'all' && yearNumber >= 1 && yearNumber <= 9999 ? dayIndex(`${String(yearNumber).padStart(4, '0')}-01-01`) : -Infinity;
+  const yearEnd = Number.isFinite(yearStart) ? dayIndex(`${String(yearNumber).padStart(4, '0')}-12-31`) : Infinity;
+  const events = new Map();
+  const addEvent = (day, index, add) => {
+    if (!events.has(day)) events.set(day, { add: [], remove: [] });
+    events.get(day)[add ? 'add' : 'remove'].push(index);
+  };
+  entries.forEach((entry, index) => {
+    const from = Math.max(dayIndex(entry.range.from), yearStart);
+    const to = Math.min(dayIndex(entry.range.to), yearEnd);
+    if (from > to) return;
+    addEvent(from, index, true);
+    addEvent(to + 1, index, false);
+  });
+  const points = [...events.keys()].sort((a, b) => a - b);
+  const active = new Set();
+  const spans = [];
+  // Sweep exact day boundaries, avoiding false three-person groups in a chain
+  // such as A+B on one date and B+C on another date.
+  points.slice(0, -1).forEach((from, i) => {
+    const event = events.get(from);
+    event.remove.forEach(index => active.delete(index));
+    event.add.forEach(index => active.add(index));
+    const to = points[i + 1] - 1;
+    const people = [...new Set([...active].map(index => entries[index].personKey))].sort();
+    if (people.length < 2) return;
+    const signature = JSON.stringify(people);
+    const last = spans[spans.length - 1];
+    if (last && last.signature === signature && last.to + 1 === from) {
+      last.to = to;
+      active.forEach(index => last.entries.add(index));
+    } else spans.push({ from, to, signature, entries: new Set(active) });
+  });
+  const groups = spans.map(span => {
+    const people = new Map();
+    [...span.entries].forEach(index => {
+      const entry = entries[index];
+      if (!people.has(entry.personKey)) people.set(entry.personKey, { key: entry.personKey, name: entry.person.name, emails: new Set(), plans: [] });
+      const person = people.get(entry.personKey);
+      if (entry.person.email) person.emails.add(entry.person.email);
+      person.plans.push({ ...entry.plan, from: entry.range.from, to: entry.range.to });
+    });
+    const from = dayIndexKey(span.from);
+    const to = dayIndexKey(span.to);
+    return {
+      key: JSON.stringify([from, to, [...people.keys()].sort()]), from, to,
+      days: span.to - span.from + 1,
+      people: [...people.values()].map(person => ({ ...person, emails: [...person.emails], plans: person.plans.sort(byDate) }))
+        .sort((a, b) => a.name.localeCompare(b.name, 'ar') || a.key.localeCompare(b.key))
+    };
+  });
+  return { groups, invalidCount: activePlans.length - entries.length };
+}
+
+function conflictPlansSignature(plans) {
+  return JSON.stringify(plans.map(plan => [plan.id, plan.from, plan.to, plan.start, plan.end, plan.status, plan.name, plan.email,
+    plan.empId, plan.empNum, plan.employeeId, plan.employeeDocId, plan.fireId, plan.technicianId, plan.uid])
+    .sort((a, b) => String(a[0]).localeCompare(String(b[0]))));
+}
+
+function showConflictReportFeedback(message, kind = 'error') {
+  $('conflictReportFeedback').textContent = message;
+  $('conflictReportFeedback').setAttribute('data-kind', kind);
+  $('conflictReportFeedback').classList.toggle('hidden', !message);
+}
+
+function syncConflictControls() {
+  const busy = conflictReportBusy || planActionPending;
+  const valid = canManagePlans && conflictReportLoaded && !conflictReportStale && !busy;
+  $('btnGatherConflicts').disabled = !canManagePlans || busy;
+  $('conflictYearFilter').disabled = busy;
+  $('btnGatherConflicts').textContent = conflictReportBusy ? 'جارٍ جمع التعارضات...' : 'جمع التعارضات';
+  $('conflictSelectAll').disabled = !valid || !conflictReportGroups.length;
+  $('btnPrepareConflictEmail').disabled = !valid || !selectedConflictKeys.size;
+  ['btnOpenConflictMail', 'btnCopyConflictMail', 'btnDownloadConflictMail'].forEach(id => { $(id).disabled = !valid || !conflictDraftReady; });
+  $('conflictSelectAll').checked = Boolean(conflictReportGroups.length) && selectedConflictKeys.size === conflictReportGroups.length;
+  $('conflictSelectAll').indeterminate = selectedConflictKeys.size > 0 && selectedConflictKeys.size < conflictReportGroups.length;
+}
+
+function syncConflictYearFilter() {
+  const select = $('conflictYearFilter');
+  const value = select.value || 'all';
+  const years = new Set([new Date().getFullYear()]);
+  (conflictReportLoaded ? conflictReportPlans : planList).forEach(plan => planYears(plan).forEach(year => years.add(year)));
+  select.innerHTML = '<option value="all">كل السنوات</option>' + [...years].sort((a, b) => b - a)
+    .map(year => `<option value="${year}">${escapeHtml(yearOptionLabel(year))}</option>`).join('');
+  select.value = value === 'all' || years.has(Number(value)) ? value : 'all';
+}
+
+function invalidateConflictReport() {
+  if (!conflictReportLoaded || conflictReportStale) return;
+  conflictReportStale = true;
+  showConflictReportFeedback('تغيرت خطة الإجازات بعد إعداد التقرير. اضغط «جمع التعارضات» لتحديث الفترات والمسودة قبل استخدامها.');
+  syncConflictControls();
+}
+
+function hideConflictDraft() {
+  conflictDraftReady = false;
+  $('conflictEmailDraft').classList.add('hidden');
+  syncConflictControls();
+}
+
+function renderLeaveConflictReport() {
+  const report = buildLeaveConflictReport(conflictReportPlans, $('conflictYearFilter').value || 'all');
+  conflictReportGroups = report.groups;
+  selectedConflictKeys = new Set(report.groups.map(group => group.key));
+  hideConflictDraft();
+  $('conflictResults').classList.remove('hidden');
+  const peopleCount = new Set(report.groups.flatMap(group => group.people.map(person => person.key))).size;
+  $('conflictReportSummary').textContent = `${report.groups.length} فترات متعارضة • ${peopleCount} موظفين`;
+  $('conflictReportBody').innerHTML = report.groups.length ? report.groups.map(group => `
+    <tr>
+      <td><input type="checkbox" data-conflict-key="${escapeHtml(group.key)}" checked aria-label="تحديد الفترة من ${group.from} إلى ${group.to}" /></td>
+      <td>${escapeHtml(group.from)}<br>${escapeHtml(group.to)}<small>${group.days} أيام</small></td>
+      <td><ul class="person-list">${group.people.map(person => `<li><strong>${escapeHtml(person.name)}</strong>${person.plans.map(plan => `<small>${escapeHtml(plan.from)} إلى ${escapeHtml(plan.to)} — ${escapeHtml(statusLabel(plan.status))}</small>`).join('')}</li>`).join('')}</ul></td>
+      <td>${group.people.length}</td>
+    </tr>`).join('') : '<tr><td colspan="4" class="empty">لا توجد فترات متعارضة بين موظفين مختلفين في النطاق المحدد.</td></tr>';
+  const warning = report.invalidCount ? `\nتعذر فحص ${report.invalidCount} إجازات لعدم اكتمال أو صحة تواريخها. راجع هذه السجلات.` : '';
+  showConflictReportFeedback((report.groups.length ? 'تم جمع التعارضات. حدد الفترات المطلوبة ثم اضغط «إعداد مسودة البريد».' : 'لا توجد تعارضات بين إجازات موظفين مختلفين في النطاق المحدد.') + warning, report.invalidCount ? 'error' : 'success');
+  syncConflictControls();
+}
+
+window.gatherLeaveConflicts = async () => {
+  if (!canManagePlans) { alert('جمع التعارضات متاح للمشرف أو المدير فقط'); return; }
+  if (conflictReportBusy || planActionPending) return;
+  conflictReportBusy = true;
+  conflictReportStale = true;
+  hideConflictDraft();
+  showConflictReportFeedback('جارٍ مراجعة الإجازات المسجلة...');
+  syncConflictControls();
+  try {
+    const user = await waitForSignedInUser();
+    if (user.uid !== currentUser?.uid) throw new Error('The signed-in user changed');
+    const snapshot = await getDocsFromServer(collection(db, 'vacations'));
+    conflictReportPlans = snapshot.docs.map(item => ({ ...item.data(), id: item.id }));
+    conflictReportSignature = conflictPlansSignature(conflictReportPlans);
+    conflictReportLoaded = true;
+    conflictReportStale = false;
+    syncConflictYearFilter();
+    renderLeaveConflictReport();
+  } catch (error) {
+    showConflictReportFeedback('تعذر جمع التعارضات. تحقق من الاتصال والصلاحيات ثم حاول مرة أخرى.');
+    logFirebaseError('Vacation conflicts report failed', error);
+  } finally {
+    conflictReportBusy = false;
+    syncConflictControls();
+  }
+};
+
+function selectedLeaveConflictGroups() {
+  return conflictReportGroups.filter(group => selectedConflictKeys.has(group.key));
+}
+
+function conflictDraftCanBeUsed() {
+  if (!canManagePlans || !conflictReportLoaded || conflictReportStale || conflictReportBusy || planActionPending || !selectedConflictKeys.size) {
+    if (canManagePlans) showConflictReportFeedback('اجمع التعارضات وحدد الفترات المطلوبة أولًا. إذا تغيرت الخطة فأعد جمع التقرير.');
+    return false;
+  }
+  return true;
+}
+
+function validRecipientEmail(value) {
+  // Accept address-only entries; never treat stored text as a mail header or URI.
+  if (typeof value !== 'string' || value.length > 254 || !/^[A-Z0-9.!#$%&'*+\/=?^_`{|}~-]+@[A-Z0-9.-]+\.[A-Z]{2,63}$/i.test(value)) return false;
+  const [local, domain] = value.split('@');
+  return local.length <= 64 && !local.startsWith('.') && !local.endsWith('.') && !local.includes('..') &&
+    domain.split('.').every(label => label.length <= 63 && /^[A-Z0-9](?:[A-Z0-9-]*[A-Z0-9])?$/i.test(label));
+}
+
+function recipientList(value) {
+  if (/[\r\n]/.test(value)) throw new Error('استخدم الفاصلة للفصل بين عناوين البريد، دون أسطر جديدة.');
+  const emails = String(value || '').split(/[,;،\s]+/).map(part => part.trim()).filter(Boolean);
+  if (emails.some(email => !validRecipientEmail(email))) throw new Error('يوجد عنوان بريد غير صحيح. أدخل عناوين البريد فقط وافصل بينها بفاصلة.');
+  return [...new Set(emails.map(email => email.toLowerCase()))];
+}
+
+function composeConflictEmail(groups, language = 'ar') {
+  const english = language === 'en';
+  const employeeMap = new Map();
+  groups.forEach(group => group.people.forEach(person => {
+    const existing = employeeMap.get(person.key);
+    employeeMap.set(person.key, existing ? { ...existing, emails: [...new Set([...existing.emails, ...person.emails])] } : person);
+  }));
+  const people = [...employeeMap.values()];
+  const recipients = [...new Set(people.flatMap(person => person.emails).map(norm).filter(validRecipientEmail))];
+  const missingNames = people.filter(person => !person.emails.some(email => validRecipientEmail(norm(email)))).map(person => person.name);
+  const statusText = plan => english ? (norm(plan.status) === 'approved' ? 'Approved' : 'Pending') : statusLabel(plan.status);
+  const periods = groups.map((group, index) => {
+    const heading = english ? `${index + 1}. Overlap: ${group.from} to ${group.to} (${group.people.length} employees)`
+      : `${index + 1}. فترة التداخل: ${group.from} إلى ${group.to} (${group.people.length} موظفين)`;
+    const details = group.people.map(person => `- ${person.name}: ${person.plans.map(plan => `${plan.from} ${english ? 'to' : 'إلى'} ${plan.to} (${statusText(plan)})`).join(english ? '; ' : '؛ ')}`).join('\n');
+    return `${heading}\n${details}`;
+  }).join('\n\n');
+  const sender = firstValue(currentProfile?.name, currentProfile?.fullName, currentUser?.displayName, currentUser?.email);
+  const subject = english ? 'Overlapping Leave Plans - Action Required to Maintain IT Support Coverage' : 'تعارض الإجازات وتغطية الدعم — يرجى تعديل خطة الإجازات';
+  const body = english
+    ? `Dear colleagues,\n\nA review of the vacation plan identified overlapping leave periods as follows:\n\n${periods}\n\nHaving multiple team members on leave at the same time may reduce IT support coverage, delay responses and affect service continuity.\n\nPlease coordinate so that at least one colleague adjusts their leave dates for each overlapping period. Update the revised dates in the vacation plan and confirm once completed to maintain adequate support coverage.\n\nThank you for your cooperation.\n${sender}\nMMC IT Service Delivery`
+    : `الزملاء الأعزاء،\n\nعند مراجعة خطة الإجازات، تبين وجود تداخل في المواعيد التالية:\n\n${periods}\n\nقد يؤدي غياب أكثر من موظف في الفترة نفسها إلى نقص تغطية الدعم الفني، والتأخر في الاستجابة للطلبات، والتأثير على استمرارية الخدمة.\n\nنرجو التنسيق فيما بينكم لتعديل موعد إجازة أحد الزملاء على الأقل لكل فترة متعارضة، ثم تحديث الموعد في خطة الإجازات وإبلاغنا بعد التعديل، لضمان توفر التغطية المناسبة للدعم.\n\nشكرًا لتعاونكم.\n${sender}\nMMC IT Service Delivery`;
+  return { subject, body, recipients, missingNames };
+}
+
+window.prepareConflictEmail = () => {
+  if (!conflictDraftCanBeUsed()) return;
+  const draft = composeConflictEmail(selectedLeaveConflictGroups(), $('conflictMailLanguage').value || 'ar');
+  $('conflictMailTo').value = draft.recipients.join(', ');
+  $('conflictMailCc').value = '';
+  $('conflictMailSubject').value = draft.subject;
+  $('conflictMailBody').value = draft.body;
+  $('conflictRecipientNote').textContent = draft.missingNames.length
+    ? `البريد غير متوفر أو غير صحيح لـ: ${draft.missingNames.join('، ')}. أضف عناوينهم إذا رغبت في مراسلتهم، وراجع قائمة المستلمين.`
+    : 'تم اقتراح عناوين أصحاب الإجازات المحددة. يمكنك تعديل المستلمين وإضافة المشرف في نسخة قبل الإرسال.';
+  conflictDraftReady = true;
+  $('conflictEmailDraft').classList.remove('hidden');
+  syncConflictControls();
+  $('conflictEmailDraft').scrollIntoView({ behavior: 'smooth', block: 'start' });
+};
+
+function conflictEmailFields() {
+  if (!conflictDraftCanBeUsed() || !conflictDraftReady) return null;
+  try {
+    const to = recipientList($('conflictMailTo').value);
+    const cc = recipientList($('conflictMailCc').value).filter(email => !to.includes(email));
+    const subject = $('conflictMailSubject').value.trim();
+    const body = $('conflictMailBody').value;
+    if (!subject || /[\r\n\x00-\x1f\x7f]/.test(subject)) throw new Error('أدخل موضوعًا صحيحًا للبريد في سطر واحد.');
+    if (!body.trim()) throw new Error('أدخل نص البريد قبل فتح المسودة.');
+    return { to, cc, subject, body };
+  } catch (error) {
+    showConflictReportFeedback(error.message);
+    return null;
+  }
+}
+
+function conflictMailtoUri(fields) {
+  const body = fields.body.replace(/\r?\n/g, '\r\n');
+  return `mailto:${fields.to.map(encodeURIComponent).join(',')}?cc=${encodeURIComponent(fields.cc.join(','))}&subject=${encodeURIComponent(fields.subject)}&body=${encodeURIComponent(body)}`;
+}
+
+function mailUtf8Base64(value) {
+  const bytes = new TextEncoder().encode(value);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+  return btoa(binary);
+}
+
+function encodedMailSubject(value) {
+  // RFC 2047: keep each UTF-8 encoded word below 75 characters, without splitting a character.
+  const words = [];
+  let chunk = '';
+  for (const character of value) {
+    if (new TextEncoder().encode(chunk + character).length > 39 && chunk) {
+      words.push(`=?UTF-8?B?${mailUtf8Base64(chunk)}?=`);
+      chunk = '';
+    }
+    chunk += character;
+  }
+  if (chunk) words.push(`=?UTF-8?B?${mailUtf8Base64(chunk)}?=`);
+  return words.join('\r\n ');
+}
+
+function buildConflictEml(fields) {
+  const headers = ['X-Unsent: 1'];
+  if (fields.to.length) headers.push(`To: ${fields.to.join(',\r\n ')}`);
+  if (fields.cc.length) headers.push(`Cc: ${fields.cc.join(',\r\n ')}`);
+  headers.push(`Subject: ${encodedMailSubject(fields.subject)}`, 'MIME-Version: 1.0', 'Content-Type: text/plain; charset=UTF-8', 'Content-Transfer-Encoding: base64');
+  const body = mailUtf8Base64(fields.body.replace(/\r?\n/g, '\r\n')).match(/.{1,76}/g)?.join('\r\n') || '';
+  return `${headers.join('\r\n')}\r\n\r\n${body}\r\n`;
+}
+
+window.openConflictEmail = () => {
+  const fields = conflictEmailFields();
+  if (!fields) return;
+  const uri = conflictMailtoUri(fields);
+  if (uri.length > 8000) {
+    showConflictReportFeedback('المسودة طويلة. استخدم «تنزيل مسودة .eml» لفتح البريد كاملًا، أو «نسخ نص البريد» للصقه في رسالة جديدة.');
+    return;
+  }
+  window.location.href = uri;
+  showConflictReportFeedback('تم طلب فتح المسودة في برنامج البريد. راجع المستلمين واضغط إرسال من هناك.', 'success');
+};
+
+window.copyConflictEmail = async () => {
+  if (!conflictDraftCanBeUsed() || !conflictDraftReady) return;
+  const text = $('conflictMailBody').value;
+  try {
+    if (!globalThis.navigator?.clipboard?.writeText) throw new Error('Clipboard is not available');
+    await navigator.clipboard.writeText(text);
+    showConflictReportFeedback('تم نسخ نص البريد. يمكنك لصقه في رسالة جديدة وإضافة الموضوع والمستلمين الظاهرين في المسودة.', 'success');
+  } catch (error) {
+    $('conflictMailBody').focus();
+    $('conflictMailBody').select();
+    showConflictReportFeedback('تم تحديد نص البريد. اضغط Ctrl + C لنسخه، أو استخدم النسخ من قائمة الجهاز.');
+  }
+};
+
+window.downloadConflictEmail = () => {
+  const fields = conflictEmailFields();
+  if (!fields) return;
+  const url = URL.createObjectURL(new Blob([buildConflictEml(fields)], { type: 'message/rfc822' }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = 'Leave_Conflicts_Draft.eml';
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  showConflictReportFeedback('تم تجهيز مسودة .eml للتنزيل. افتحها في برنامج البريد وراجعها قبل الإرسال.', 'success');
+};
+
 window.startEditPlan = id => {
   if (planActionPending) return;
   clearPlanFeedback();
@@ -993,6 +1431,7 @@ window.addVacationPlan = async () => {
         updatedByName: firstValue(currentProfile?.name, currentProfile?.fullName, currentUser?.displayName, currentUser?.email),
         editCount: Number(plan.editCount || 0) + 1
       });
+      invalidateConflictReport();
 
       resetPlanForm();
       showPlanFeedback('تم حفظ تعديل الإجازة.', 'success');
@@ -1031,6 +1470,7 @@ window.addVacationPlan = async () => {
       actionBy: '',
       actionAt: ''
     });
+    invalidateConflictReport();
 
     resetPlanForm();
     showPlanFeedback('تمت إضافة الإجازة بعد التحقق من عدم تعارض الأيام.', 'success');
@@ -1051,6 +1491,7 @@ window.setPlanStatus = async (id, status) => {
       actionAt: new Date().toISOString(),
       actionBy: firstValue(currentProfile?.name, currentProfile?.fullName, currentUser?.displayName, currentUser?.email)
     });
+    invalidateConflictReport();
     showPlanFeedback(status === 'approved' ? 'تم اعتماد الإجازة.' : 'تم إلغاء الإجازة وأصبحت أيامها متاحة للطلبات الجديدة.', 'success');
   }, 'Update vacation plan status failed');
 };
@@ -1064,6 +1505,7 @@ window.deletePlan = async id => {
   if (!confirm('هل تريد حذف خطة الإجازة؟')) return;
   await performPlanAction(async () => {
     await deleteDoc(doc(db, 'vacations', id));
+    invalidateConflictReport();
     showPlanFeedback('تم حذف خطة الإجازة.', 'success');
   }, 'Delete vacation plan failed');
 };
@@ -1105,6 +1547,8 @@ async function bindSnapshots() {
 
   onSnapshot(collection(db, 'vacations'), snap => {
     planList = snap.docs.map(item => ({ ...item.data(), id: item.id }));
+    if (conflictReportLoaded && conflictPlansSignature(planList) !== conflictReportSignature) invalidateConflictReport();
+    if (!conflictReportLoaded) syncConflictYearFilter();
     renderPlanList();
     if (editingPlanId && !planList.some(item => item.id === editingPlanId)) resetPlanForm();
   }, error => logFirebaseError('Vacation plan list listener failed', error));
@@ -1115,6 +1559,45 @@ $('btnAddPlan').addEventListener('click', () => {
 });
 
 $('btnCancelEdit').addEventListener('click', () => window.cancelEditPlan());
+
+$('btnGatherConflicts').addEventListener('click', () => window.gatherLeaveConflicts());
+$('btnPrepareConflictEmail').addEventListener('click', () => window.prepareConflictEmail());
+$('btnOpenConflictMail').addEventListener('click', () => window.openConflictEmail());
+$('btnCopyConflictMail').addEventListener('click', () => window.copyConflictEmail());
+$('btnDownloadConflictMail').addEventListener('click', () => window.downloadConflictEmail());
+
+$('conflictYearFilter').addEventListener('change', () => {
+  if (canManagePlans && conflictReportLoaded) window.gatherLeaveConflicts();
+});
+
+$('conflictReportBody').addEventListener('change', event => {
+  const input = event.target;
+  const key = input.dataset?.conflictKey;
+  if (!key || !conflictReportGroups.some(group => group.key === key)) return;
+  if (!canManagePlans || !conflictReportLoaded || conflictReportStale || conflictReportBusy || planActionPending) {
+    input.checked = selectedConflictKeys.has(key);
+    return;
+  }
+  if (input.checked) selectedConflictKeys.add(key);
+  else selectedConflictKeys.delete(key);
+  hideConflictDraft();
+});
+
+$('conflictSelectAll').addEventListener('change', event => {
+  if (!canManagePlans || !conflictReportLoaded || conflictReportStale || conflictReportBusy || planActionPending) return;
+  selectedConflictKeys = new Set(event.target.checked ? conflictReportGroups.map(group => group.key) : []);
+  $('conflictReportBody').querySelectorAll('input[data-conflict-key]').forEach(input => { input.checked = event.target.checked; });
+  hideConflictDraft();
+});
+
+$('conflictMailLanguage').addEventListener('change', () => {
+  if (!conflictDraftReady) return;
+  const to = $('conflictMailTo').value;
+  const cc = $('conflictMailCc').value;
+  window.prepareConflictEmail();
+  $('conflictMailTo').value = to;
+  $('conflictMailCc').value = cc;
+});
 
 ['pEmp', 'pStart', 'pEnd'].forEach(id => $(id).addEventListener('change', clearPlanFeedback));
 
